@@ -23,9 +23,18 @@ type Checker interface {
 // checkTimeout bounds each readiness check so a hung dependency can't hang /readyz.
 const checkTimeout = 2 * time.Second
 
-// New returns the root handler.
-func New(logger *slog.Logger, checkers ...Checker) http.Handler {
+// Module mounts its routes on the mux.
+type Module interface {
+	Register(mux *http.ServeMux)
+}
+
+// New returns the root handler: health checks, every module's routes, and a
+// JSON 404 for anything else.
+func New(logger *slog.Logger, checkers []Checker, modules ...Module) http.Handler {
 	mux := http.NewServeMux()
+	for _, m := range modules {
+		m.Register(mux)
+	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +18,8 @@ func validEnv() map[string]string {
 		"SYNAPSE_S3_ENDPOINT":   "localhost:9000",
 		"SYNAPSE_S3_ACCESS_KEY": "minio",
 		"SYNAPSE_S3_SECRET_KEY": "minio-secret",
+		"SYNAPSE_ADMIN_TOKEN":   strings.Repeat("a", MinAdminTokenLen),
+		"SYNAPSE_MASTER_KEY":    base64.StdEncoding.EncodeToString(make([]byte, 32)),
 	}
 }
 
@@ -27,6 +30,9 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.HTTPAddr != ":8080" || cfg.S3.Bucket != "synapse-artifacts" || cfg.S3.UseSSL {
 		t.Fatalf("unexpected defaults: %+v", cfg)
+	}
+	if len(cfg.MasterKey) != 32 || len(cfg.AdminToken) != MinAdminTokenLen {
+		t.Fatalf("secrets not loaded: key %d bytes, token %d chars", len(cfg.MasterKey), len(cfg.AdminToken))
 	}
 }
 
@@ -54,6 +60,8 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 		"SYNAPSE_S3_ENDPOINT is required",
 		"SYNAPSE_S3_ACCESS_KEY is required",
 		"SYNAPSE_S3_SECRET_KEY is required",
+		"SYNAPSE_ADMIN_TOKEN is required",
+		"SYNAPSE_MASTER_KEY is required",
 		"SYNAPSE_S3_USE_SSL must be true or false",
 	} {
 		if !strings.Contains(err.Error(), want) {
@@ -66,6 +74,8 @@ func TestLoadRejectsBadValues(t *testing.T) {
 	cases := map[string]string{
 		"SYNAPSE_DATABASE_URL": "mysql://x",
 		"SYNAPSE_S3_ENDPOINT":  "http://localhost:9000",
+		"SYNAPSE_ADMIN_TOKEN":  "short",
+		"SYNAPSE_MASTER_KEY":   base64.StdEncoding.EncodeToString(make([]byte, 16)),
 	}
 	for key, val := range cases {
 		m := validEnv()

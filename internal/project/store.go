@@ -1,0 +1,110 @@
+package project
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"synapse/internal/platform/httpx"
+)
+
+// Store is the Postgres repository for core.projects and core.api_keys.
+// Project-scoped methods take the project id first and filter on it, so a
+// caller can never reach another project's rows by id alone.
+type Store struct{ pool *pgxpool.Pool }
+
+func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
+
+// touchEvery limits last_used_at writes to one per key per minute.
+const touchEvery = time.Minute
+
+func (s *Store) CreateProject(ctx context.Context, p Project) (Project, error) {
+	err := s.pool.QueryRow(ctx,
+		`INSERT INTO core.projects (id, slug, name) VALUES ($1, $2, $3) RETURNING created_at`,
+		p.ID, p.Slug, p.Name).Scan(&p.CreatedAt)
+	if isUniqueViolation(err) {
+		return Project{}, ErrSlugTaken
+	}
+	return p, err
+}
+
+func (s *Store) GetProject(ctx context.Context, id uuid.UUID) (Project, error) {
+	rows, _ := s.pool.Query(ctx, `SELECT id, slug, name, created_at FROM core.projects WHERE id = $1`, id)
+	p, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[Project])
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Project{}, ErrNotFound
+	}
+	return p, err
+}
+
+// ListProjects returns up to limit+1 projects, newest first, after the cursor.
+func (s *Store) ListProjects(ctx context.Context, limit int, after *httpx.Cursor) ([]Project, error) {
+	q := `SELECT id, slug, name, created_at FROM core.projects`
+	args := []any{limit + 1}
+	if after != nil {
+		q += ` WHERE (created_at, id) < ($2, $3)`
+		args = append(args, after.At, after.ID)
+	}
+	q += ` ORDER BY created_at DESC, id DESC LIMIT $1`
+	rows, _ := s.pool.Query(ctx, q, args...)
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[Project])
+}
+
+func (s *Store) CreateAPIKey(ctx context.Context, k APIKey, hash []byte) (APIKey, error) {
+	err := s.pool.QueryRow(ctx,
+		`INSERT INTO core.api_keys (id, project_id, name, prefix, token_hash) VALUES ($1, $2, $3, $4, $5) RETURNING created_at`,
+		k.ID, k.ProjectID, k.Name, k.Prefix, hash).Scan(&k.CreatedAt)
+	return k, err
+}
+
+const keyColumns = `id, project_id, name, prefix, created_at, last_used_at, revoked_at`
+
+func (s *Store) ListAPIKeys(ctx context.Context, projectID uuid.UUID) ([]APIKey, error) {
+	rows, _ := s.pool.Query(ctx,
+		`SELECT `+keyColumns+` FROM core.api_keys WHERE project_id = $1 ORDER BY created_at DESC, id DESC`, projectID)
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[APIKey])
+}
+
+// RevokeAPIKey revokes a key of the project. Revoking an already revoked key
+// succeeds and keeps the original revocation time.
+func (s *Store) RevokeAPIKey(ctx context.Context, projectID, keyID uuid.UUID) error {
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE core.api_keys SET revoked_at = coalesce(revoked_at, now()) WHERE project_id = $1 AND id = $2`,
+		projectID, keyID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// Authenticate finds the active key with this token hash and records its use.
+func (s *Store) Authenticate(ctx context.Context, hash []byte) (APIKey, error) {
+	rows, _ := s.pool.Query(ctx,
+		`SELECT `+keyColumns+` FROM core.api_keys WHERE token_hash = $1 AND revoked_at IS NULL`, hash)
+	k, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[APIKey])
+	if errors.Is(err, pgx.ErrNoRows) {
+		return APIKey{}, ErrNotFound
+	}
+	if err != nil {
+		return APIKey{}, err
+	}
+	if k.LastUsedAt == nil || time.Since(*k.LastUsedAt) > touchEvery {
+		if _, err := s.pool.Exec(ctx, `UPDATE core.api_keys SET last_used_at = now() WHERE id = $1`, k.ID); err != nil {
+			return APIKey{}, err
+		}
+	}
+	return k, nil
+}
+
+func isUniqueViolation(err error) bool {
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+	return ok && pgErr.Code == "23505"
+}

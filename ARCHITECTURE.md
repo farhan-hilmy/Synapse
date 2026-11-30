@@ -278,7 +278,7 @@ All loops run as goroutines inside `synapse serve`. Each one claims work with a 
 
 Secrets are sent once, are sealed with AES-256-GCM (key in `SYNAPSE_MASTER_KEY`), and are never returned. The API shows only `"has_secret": true`.
 
-### 8.1 `webhook_in`
+### 7.1 `webhook_in`
 ```json
 {
   "kind": "webhook_in",
@@ -293,7 +293,7 @@ Secrets are sent once, are sealed with AES-256-GCM (key in `SYNAPSE_MASTER_KEY`)
 }
 ```
 
-### 8.2 `poll_http`
+### 7.2 `poll_http`
 ```json
 {
   "kind": "poll_http",
@@ -311,7 +311,7 @@ Secrets are sent once, are sealed with AES-256-GCM (key in `SYNAPSE_MASTER_KEY`)
 }
 ```
 
-### 8.3 `http_out`
+### 7.3 `http_out`
 ```json
 {
   "kind": "http_out",
@@ -320,7 +320,7 @@ Secrets are sent once, are sealed with AES-256-GCM (key in `SYNAPSE_MASTER_KEY`)
 }
 ```
 
-### 8.4 Filters (routes and poll `ready`)
+### 7.4 Filters (routes and poll `ready`)
 A filter is a list of conditions, joined with AND. `path` is a dotted path. For a route, the root has `type` and `payload`. For poll `ready`, the root is the list item.
 ```json
 [{ "path": "payload.verdict", "op": "in", "value": ["failed", "inconclusive"] }]
@@ -365,15 +365,19 @@ The base path is `/v1`. Requests and responses are JSON.
 
 **Pagination**: `?limit=` (default 50, max 200) and `?cursor=`. The response looks like `{ "items": [...], "next_cursor": "…" | null }`.
 
-### 9.1 Admin
+### 8.1 Admin
 | Method | Path | Body → Response |
 |---|---|---|
-| POST | `/v1/admin/projects` | `{slug, name}` → `201` project |
-| GET | `/v1/admin/projects` | → list |
-| POST | `/v1/admin/projects/{id}/api-keys` | `{name}` → `201 {id, name, prefix, token}`. The **token is shown only once**. |
-| DELETE | `/v1/admin/projects/{id}/api-keys/{key_id}` | → `204` (revokes the key) |
+| POST | `/v1/admin/projects` | `{slug, name}` → `201` project. `409` if the slug is taken. |
+| GET | `/v1/admin/projects` | → paginated list, newest first |
+| GET | `/v1/admin/projects/{id}` | → project |
+| POST | `/v1/admin/projects/{id}/api-keys` | `{name}` → `201 {id, project_id, name, prefix, created_at, last_used_at, revoked_at, token}`. The **token is shown only once**. |
+| GET | `/v1/admin/projects/{id}/api-keys` | → `{items: [...]}`, the project's keys without tokens |
+| DELETE | `/v1/admin/projects/{id}/api-keys/{key_id}` | → `204` (revokes the key; repeating it is harmless) |
 
-### 9.2 Configuration (project key)
+A project key can check itself with **`GET /v1/project`**, which returns the key's project or `401`.
+
+### 8.2 Configuration (project key)
 | Method | Path | Notes |
 |---|---|---|
 | POST | `/v1/connections` | `{name, kind, config, secret?}` → `201` connection (with `has_secret`) |
@@ -384,7 +388,7 @@ The base path is `/v1`. Requests and responses are JSON.
 | POST | `/v1/routes` | `{name, source_connection_id?, event_type?, filter?, destination_connection_id, max_attempts?}` → `201` |
 | GET / PATCH / DELETE | `/v1/routes` · `/v1/routes/{id}` | |
 
-### 9.3 Ingest
+### 8.3 Ingest
 **`POST /v1/events`** (project key)
 ```
 Idempotency-Key: run-42        (optional; recommended)
@@ -395,7 +399,7 @@ Idempotency-Key: run-42        (optional; recommended)
 
 **`POST /v1/hooks/{connection_id}`** (no project key; authenticated by the connection's secret). The response matches `POST /v1/events`. A bad signature or token returns `401`. A disabled connection returns `404`.
 
-### 9.4 Monitoring
+### 8.4 Monitoring
 **`GET /v1/events`** `?type=&status=&source_connection_id=&from=&to=&limit=&cursor=` → summaries, without the payload.
 
 **`GET /v1/events/{id}`** returns the full timeline:
@@ -448,7 +452,7 @@ Status rules:
 }
 ```
 
-### 9.5 Export and artifacts
+### 8.5 Export and artifacts
 **`POST /v1/exports`**
 ```json
 { "format": "csv",
@@ -475,7 +479,7 @@ When it succeeds, `artifact` is `{id, size_bytes, sha256, content_type}`.
 - `?mode=stream`: streams the file through Synapse, for clients that can't reach object storage.
 - `409` if the export hasn't succeeded.
 
-### 9.6 Service
+### 8.6 Service
 - `GET /healthz`: is the process alive.
 - `GET /readyz`: checks Postgres and object storage. Returns `503` with the failing dependency.
 

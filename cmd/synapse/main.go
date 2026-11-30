@@ -21,6 +21,7 @@ import (
 	"synapse/internal/platform/config"
 	"synapse/internal/platform/db"
 	"synapse/internal/platform/objstore"
+	"synapse/internal/project"
 	"synapse/internal/server"
 )
 
@@ -117,8 +118,11 @@ func serve(ctx context.Context, logger *slog.Logger) error {
 	cancel()
 
 	srv := &http.Server{
-		Addr:              cfg.HTTPAddr,
-		Handler:           server.New(logger, db.Checker{Pool: pool}, store),
+		Addr: cfg.HTTPAddr,
+		Handler: server.New(logger,
+			[]server.Checker{db.Checker{Pool: pool}, store},
+			project.NewHandler(project.NewStore(pool), cfg.AdminToken),
+		),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errCh := make(chan error, 1)

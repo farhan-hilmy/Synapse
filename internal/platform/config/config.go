@@ -2,6 +2,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/url"
@@ -13,8 +14,13 @@ import (
 type Config struct {
 	HTTPAddr    string
 	DatabaseURL string
+	AdminToken  string // bearer token for /v1/admin and the dashboard
+	MasterKey   []byte // 32-byte key that seals connection secrets
 	S3          S3
 }
+
+// MinAdminTokenLen keeps the admin token out of guessing range.
+const MinAdminTokenLen = 32
 
 // S3 is the S3-compatible object storage (MinIO or RustFS) used for artifacts.
 type S3 struct {
@@ -29,50 +35,97 @@ type S3 struct {
 // Every problem is reported at once, so a misconfigured deployment fails with
 // the full list instead of one variable at a time.
 func Load(getenv func(string) string) (Config, error) {
-	var errs []error
-	get := func(key, def string) string {
-		if v := strings.TrimSpace(getenv(key)); v != "" {
-			return v
-		}
-		return def
-	}
-	required := func(key string) string {
-		v := get(key, "")
-		if v == "" {
-			errs = append(errs, fmt.Errorf("%s is required", key))
-		}
-		return v
-	}
-
+	r := reader{getenv: getenv}
 	cfg := Config{
-		HTTPAddr:    get("SYNAPSE_HTTP_ADDR", ":8080"),
-		DatabaseURL: required("SYNAPSE_DATABASE_URL"),
+		HTTPAddr:    r.get("SYNAPSE_HTTP_ADDR", ":8080"),
+		DatabaseURL: r.postgresURL("SYNAPSE_DATABASE_URL"),
+		AdminToken:  r.minLen("SYNAPSE_ADMIN_TOKEN", MinAdminTokenLen),
+		MasterKey:   r.key32("SYNAPSE_MASTER_KEY"),
 		S3: S3{
-			Endpoint:  required("SYNAPSE_S3_ENDPOINT"),
-			AccessKey: required("SYNAPSE_S3_ACCESS_KEY"),
-			SecretKey: required("SYNAPSE_S3_SECRET_KEY"),
-			Bucket:    get("SYNAPSE_S3_BUCKET", "synapse-artifacts"),
+			Endpoint:  r.hostPort("SYNAPSE_S3_ENDPOINT"),
+			AccessKey: r.required("SYNAPSE_S3_ACCESS_KEY"),
+			SecretKey: r.required("SYNAPSE_S3_SECRET_KEY"),
+			Bucket:    r.get("SYNAPSE_S3_BUCKET", "synapse-artifacts"),
+			UseSSL:    r.boolean("SYNAPSE_S3_USE_SSL", false),
 		},
 	}
-
-	if v := get("SYNAPSE_S3_USE_SSL", "false"); v != "" {
-		b, err := strconv.ParseBool(v)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("SYNAPSE_S3_USE_SSL must be true or false, got %q", v))
-		}
-		cfg.S3.UseSSL = b
-	}
-	if cfg.DatabaseURL != "" {
-		if u, err := url.Parse(cfg.DatabaseURL); err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
-			errs = append(errs, errors.New("SYNAPSE_DATABASE_URL must be a postgres:// URL"))
-		}
-	}
-	if strings.Contains(cfg.S3.Endpoint, "://") {
-		errs = append(errs, fmt.Errorf("SYNAPSE_S3_ENDPOINT must be host:port without a scheme, got %q (use SYNAPSE_S3_USE_SSL for https)", cfg.S3.Endpoint))
-	}
-
-	if len(errs) > 0 {
-		return Config{}, fmt.Errorf("invalid configuration:\n%w", errors.Join(errs...))
+	if len(r.errs) > 0 {
+		return Config{}, fmt.Errorf("invalid configuration:\n%w", errors.Join(r.errs...))
 	}
 	return cfg, nil
+}
+
+// reader reads variables and collects every problem instead of stopping at the first.
+type reader struct {
+	getenv func(string) string
+	errs   []error
+}
+
+func (r *reader) fail(format string, a ...any) { r.errs = append(r.errs, fmt.Errorf(format, a...)) }
+
+func (r *reader) get(key, def string) string {
+	if v := strings.TrimSpace(r.getenv(key)); v != "" {
+		return v
+	}
+	return def
+}
+
+func (r *reader) required(key string) string {
+	v := r.get(key, "")
+	if v == "" {
+		r.fail("%s is required", key)
+	}
+	return v
+}
+
+func (r *reader) boolean(key string, def bool) bool {
+	v := r.get(key, "")
+	if v == "" {
+		return def
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		r.fail("%s must be true or false, got %q", key, v)
+	}
+	return b
+}
+
+func (r *reader) postgresURL(key string) string {
+	v := r.required(key)
+	if v == "" {
+		return v
+	}
+	if u, err := url.Parse(v); err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
+		r.fail("%s must be a postgres:// URL", key)
+	}
+	return v
+}
+
+func (r *reader) minLen(key string, n int) string {
+	v := r.required(key)
+	if v != "" && len(v) < n {
+		r.fail("%s must be at least %d characters", key, n)
+	}
+	return v
+}
+
+func (r *reader) key32(key string) []byte {
+	v := r.required(key)
+	if v == "" {
+		return nil
+	}
+	b, err := base64.StdEncoding.DecodeString(v)
+	if err != nil || len(b) != 32 {
+		r.fail("%s must be 32 bytes, base64-encoded (generate one with: openssl rand -base64 32)", key)
+		return nil
+	}
+	return b
+}
+
+func (r *reader) hostPort(key string) string {
+	v := r.required(key)
+	if strings.Contains(v, "://") {
+		r.fail("%s must be host:port without a scheme, got %q (use SYNAPSE_S3_USE_SSL for https)", key, v)
+	}
+	return v
 }

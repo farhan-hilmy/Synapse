@@ -45,7 +45,7 @@ func get(t *testing.T, h http.Handler, path string) (*httptest.ResponseRecorder,
 }
 
 func TestHealthz(t *testing.T) {
-	h := New(quiet, fakeChecker{name: "postgres", err: errors.New("down")})
+	h := New(quiet, []Checker{fakeChecker{name: "postgres", err: errors.New("down")}})
 	rec, body := get(t, h, "/healthz")
 	if rec.Code != http.StatusOK || body["status"] != "ok" {
 		t.Fatalf("liveness must not depend on dependencies: %d %v", rec.Code, body)
@@ -53,7 +53,7 @@ func TestHealthz(t *testing.T) {
 }
 
 func TestReadyzAllOK(t *testing.T) {
-	h := New(quiet, fakeChecker{name: "postgres"}, fakeChecker{name: "object_storage"})
+	h := New(quiet, []Checker{fakeChecker{name: "postgres"}, fakeChecker{name: "object_storage"}})
 	rec, body := get(t, h, "/readyz")
 	if rec.Code != http.StatusOK || body["status"] != "ready" {
 		t.Fatalf("got %d %v", rec.Code, body)
@@ -65,10 +65,10 @@ func TestReadyzAllOK(t *testing.T) {
 }
 
 func TestReadyzNamesFailingDependency(t *testing.T) {
-	h := New(quiet,
+	h := New(quiet, []Checker{
 		fakeChecker{name: "postgres"},
 		fakeChecker{name: "object_storage", err: errors.New("dial tcp minio:9000: connection refused")},
-	)
+	})
 	rec, body := get(t, h, "/readyz")
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d", rec.Code)
@@ -84,7 +84,7 @@ func TestReadyzNamesFailingDependency(t *testing.T) {
 }
 
 func TestReadyzTimesOutHungDependency(t *testing.T) {
-	h := New(quiet, fakeChecker{name: "postgres", wait: time.Minute})
+	h := New(quiet, []Checker{fakeChecker{name: "postgres", wait: time.Minute}})
 	start := time.Now()
 	rec, _ := get(t, h, "/readyz")
 	if rec.Code != http.StatusServiceUnavailable {
@@ -104,7 +104,7 @@ func TestRecovererAnswersInErrorFormat(t *testing.T) {
 }
 
 func TestUnknownRouteIs404InErrorFormat(t *testing.T) {
-	rec, body := get(t, New(quiet), "/nope")
+	rec, body := get(t, New(quiet, nil), "/nope")
 	if rec.Code != http.StatusNotFound || body["error"].(map[string]any)["code"] != "not_found" {
 		t.Fatalf("got %d %v", rec.Code, body)
 	}

@@ -12,6 +12,13 @@ Early MVP. What works today:
 
 - `synapse serve`: HTTP server with `GET /healthz` (liveness) and `GET /readyz` (checks Postgres and object storage).
 - `synapse migrate`: applies the embedded SQL migrations. `serve` also applies them on start.
+- Admin API (`/v1/admin/projects`, API keys) with the admin token, and `GET /v1/project` with a project API key.
+
+```sh
+curl -H "Authorization: Bearer $SYNAPSE_ADMIN_TOKEN" -X POST localhost:8080/v1/admin/projects -d '{"slug":"entropy","name":"Entropy"}'
+curl -H "Authorization: Bearer $SYNAPSE_ADMIN_TOKEN" -X POST localhost:8080/v1/admin/projects/<id>/api-keys -d '{"name":"poller"}'
+curl -H "Authorization: Bearer <token>" localhost:8080/v1/project
+```
 
 ## Requirements
 
@@ -36,6 +43,8 @@ Object storage can be any S3-compatible server: the compose file runs RustFS, an
 |---|---|---|
 | `SYNAPSE_HTTP_ADDR` | `:8080` | Listen address |
 | `SYNAPSE_DATABASE_URL` | required | Postgres URL (`postgres://…`) |
+| `SYNAPSE_ADMIN_TOKEN` | required | Bearer token for `/v1/admin/*`; at least 32 characters |
+| `SYNAPSE_MASTER_KEY` | required | 32 bytes, base64 (`openssl rand -base64 32`); seals connection secrets |
 | `SYNAPSE_S3_ENDPOINT` | required | `host:port` of the S3-compatible storage, without a scheme |
 | `SYNAPSE_S3_ACCESS_KEY` / `SYNAPSE_S3_SECRET_KEY` | required | Storage credentials |
 | `SYNAPSE_S3_BUCKET` | `synapse-artifacts` | Bucket for artifacts; created on start if missing |
