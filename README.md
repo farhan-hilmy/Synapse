@@ -13,6 +13,7 @@ Early MVP. What works today:
 - `synapse serve`: HTTP server with `GET /healthz` (liveness) and `GET /readyz` (checks Postgres and object storage).
 - `synapse migrate`: applies the embedded SQL migrations. `serve` also applies them on start.
 - Admin API (`/v1/admin/projects`, API keys) with the admin token, and `GET /v1/project` with a project API key.
+- Connections and routes (`/v1/connections`, `/v1/routes`), event ingest (`POST /v1/events`, `POST /v1/hooks/{id}`), and delivery workers with retries (`POST /v1/deliveries/{id}/retry`).
 
 ```sh
 curl -H "Authorization: Bearer $SYNAPSE_ADMIN_TOKEN" -X POST localhost:8080/v1/admin/projects -d '{"slug":"entropy","name":"Entropy"}'
@@ -49,6 +50,8 @@ Object storage can be any S3-compatible server: the compose file runs RustFS, an
 | `SYNAPSE_S3_ACCESS_KEY` / `SYNAPSE_S3_SECRET_KEY` | required | Storage credentials |
 | `SYNAPSE_S3_BUCKET` | `synapse-artifacts` | Bucket for artifacts; created on start if missing |
 | `SYNAPSE_S3_USE_SSL` | `false` | Use HTTPS for the storage |
+| `SYNAPSE_DELIVERY_WORKERS` | `4` | Concurrent deliveries in this process; `0` turns delivery off here |
+| `SYNAPSE_BLOCK_PRIVATE_URLS` | `false` | Refuse outgoing requests to private addresses (SSRF guard); keep `false` for local destinations such as Entropy |
 
 Synapse refuses to start when a required variable is missing or invalid, and lists every problem at once.
 

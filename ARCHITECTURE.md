@@ -258,8 +258,10 @@ All loops run as goroutines inside `synapse serve`. Each one claims work with a 
 
 | Loop | Interval | Claims with |
 |---|---|---|
-| Delivery workers (`SYNAPSE_DELIVERY_WORKERS`, default 4) | every 1 s when idle | `UPDATE msg.deliveries SET status='in_progress', attempts=attempts+1, locked_until=now()+'60s' WHERE id IN (SELECT id … WHERE status='pending' AND next_attempt_at<=now() ORDER BY next_attempt_at LIMIT $n FOR UPDATE SKIP LOCKED) RETURNING …` |
-| Lease reaper | every 15 s | resets `in_progress` rows whose lease has expired to `pending` |
+| Delivery workers (`SYNAPSE_DELIVERY_WORKERS`, default 4) | every 1 s when idle | `UPDATE msg.deliveries SET status='in_progress', attempts=attempts+1, locked_until=now()+'90s' WHERE id IN (SELECT id … WHERE status='pending' AND next_attempt_at<=now() ORDER BY next_attempt_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING …`. The 90 s lease outlasts the longest destination timeout (60 s). |
+| Lease reaper | every 15 s | records an expired `in_progress` delivery as a failed attempt ("lease expired"), then retries it, or marks it `dead` if that was its last attempt |
+
+A worker only records an attempt while it still holds the lease (`status = 'in_progress' AND attempts = <its attempt>`). If the reaper got there first, the late result is discarded. Every transition that ends a delivery locks the event row and recalculates the event's status in the same transaction. Without the lock, two deliveries of one event finishing at once could each see the other as unfinished and leave the event `pending` forever.
 | Poll scheduler | every 1 s | claims `poll_http` connections with `next_poll_at <= now()`, sets the next `next_poll_at` |
 | Export worker | every 2 s | claims `queued` exports |
 
@@ -274,7 +276,9 @@ All loops run as goroutines inside `synapse serve`. Each one claims work with a 
 - Outcomes:
   - `2xx` → `success`.
   - `408`, `429`, `5xx`, network errors and timeouts → `retryable_error`.
-  - Other `4xx` → `permanent_error`, which goes straight to `dead`.
+  - Other `4xx`, and `3xx` (redirects are never followed) → `permanent_error`, which goes straight to `dead`.
+  - A deleted destination is a `permanent_error`. A disabled destination is a `retryable_error`, so its deliveries use up their attempts while it's off.
+  - With `SYNAPSE_BLOCK_PRIVATE_URLS=true`, connecting to a private, loopback or link-local address fails. The check runs on the resolved IP when connecting.
 - Backoff before attempt *n + 1* is `min(10s · 2^(n−1), 1h)` with ±20 % jitter. With the default `max_attempts = 5`, retries come after about 10 s, 20 s, 40 s and 80 s.
 - Every attempt writes one `ops.delivery_attempts` row: its timing, HTTP status, error and a response excerpt.
 
@@ -528,7 +532,7 @@ The dashboard is at `/ui`. You log in with the admin token, which is then kept i
 | `SYNAPSE_MASTER_KEY` | — | base64 32-byte key used to seal connection secrets |
 | `SYNAPSE_S3_ENDPOINT` / `_ACCESS_KEY` / `_SECRET_KEY` / `_BUCKET` / `_USE_SSL` | — / — / — / `synapse-artifacts` / `false` | MinIO or RustFS |
 | `SYNAPSE_DELIVERY_WORKERS` | `4` | Delivery concurrency; `0` turns the workers off on this instance |
-| `SYNAPSE_RUN_WORKERS` | `true` | Run the background loops in this process |
+| `SYNAPSE_RUN_WORKERS` | `true` | Run the background loops in this process (added with the poller; today `SYNAPSE_DELIVERY_WORKERS=0` turns delivery off) |
 | `SYNAPSE_BLOCK_PRIVATE_URLS` | `false` | SSRF guard for outgoing requests |
 
 Synapse refuses to start if a required variable is missing or invalid.

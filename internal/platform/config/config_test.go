@@ -31,6 +31,9 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.HTTPAddr != ":8080" || cfg.S3.Bucket != "synapse-artifacts" || cfg.S3.UseSSL {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
+	if cfg.DeliveryWorkers != 4 || cfg.BlockPrivateURLs {
+		t.Fatalf("worker defaults: %+v", cfg)
+	}
 	if len(cfg.MasterKey) != 32 || len(cfg.AdminToken) != MinAdminTokenLen {
 		t.Fatalf("secrets not loaded: key %d bytes, token %d chars", len(cfg.MasterKey), len(cfg.AdminToken))
 	}
@@ -72,10 +75,11 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 
 func TestLoadRejectsBadValues(t *testing.T) {
 	cases := map[string]string{
-		"SYNAPSE_DATABASE_URL": "mysql://x",
-		"SYNAPSE_S3_ENDPOINT":  "http://localhost:9000",
-		"SYNAPSE_ADMIN_TOKEN":  "short",
-		"SYNAPSE_MASTER_KEY":   base64.StdEncoding.EncodeToString(make([]byte, 16)),
+		"SYNAPSE_DATABASE_URL":     "mysql://x",
+		"SYNAPSE_S3_ENDPOINT":      "http://localhost:9000",
+		"SYNAPSE_ADMIN_TOKEN":      "short",
+		"SYNAPSE_DELIVERY_WORKERS": "-1",
+		"SYNAPSE_MASTER_KEY":       base64.StdEncoding.EncodeToString(make([]byte, 16)),
 	}
 	for key, val := range cases {
 		m := validEnv()

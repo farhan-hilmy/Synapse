@@ -17,6 +17,9 @@ type Config struct {
 	AdminToken  string // bearer token for /v1/admin and the dashboard
 	MasterKey   []byte // 32-byte key that seals connection secrets
 	S3          S3
+
+	DeliveryWorkers  int  // concurrent deliveries in this process; 0 turns delivery off here
+	BlockPrivateURLs bool // refuse outgoing requests to private addresses (SSRF guard)
 }
 
 // MinAdminTokenLen keeps the admin token out of guessing range.
@@ -48,6 +51,8 @@ func Load(getenv func(string) string) (Config, error) {
 			Bucket:    r.get("SYNAPSE_S3_BUCKET", "synapse-artifacts"),
 			UseSSL:    r.boolean("SYNAPSE_S3_USE_SSL", false),
 		},
+		DeliveryWorkers:  r.intRange("SYNAPSE_DELIVERY_WORKERS", 4, 0, 256),
+		BlockPrivateURLs: r.boolean("SYNAPSE_BLOCK_PRIVATE_URLS", false),
 	}
 	if len(r.errs) > 0 {
 		return Config{}, fmt.Errorf("invalid configuration:\n%w", errors.Join(r.errs...))
@@ -88,6 +93,19 @@ func (r *reader) boolean(key string, def bool) bool {
 		r.fail("%s must be true or false, got %q", key, v)
 	}
 	return b
+}
+
+func (r *reader) intRange(key string, def, lo, hi int) int {
+	v := r.get(key, "")
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < lo || n > hi {
+		r.fail("%s must be a whole number between %d and %d, got %q", key, lo, hi, v)
+		return def
+	}
+	return n
 }
 
 func (r *reader) postgresURL(key string) string {

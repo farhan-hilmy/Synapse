@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -19,10 +20,12 @@ import (
 
 	"synapse"
 	"synapse/internal/connection"
+	"synapse/internal/delivery"
 	"synapse/internal/ingest"
 	"synapse/internal/platform/config"
 	"synapse/internal/platform/db"
 	"synapse/internal/platform/objstore"
+	"synapse/internal/platform/outbound"
 	"synapse/internal/platform/secrets"
 	"synapse/internal/project"
 	"synapse/internal/routing"
@@ -127,6 +130,17 @@ func serve(ctx context.Context, logger *slog.Logger) error {
 	}
 	projects := project.NewHandler(project.NewStore(pool), cfg.AdminToken)
 	connections := connection.NewStore(pool)
+	deliveries := delivery.NewRepo(pool)
+
+	// Background work stops when ctx is cancelled; in-flight attempts finish first.
+	var workers sync.WaitGroup
+	if cfg.DeliveryWorkers > 0 {
+		dp := delivery.NewPool(deliveries, connections, sealer, outbound.NewClient(cfg.BlockPrivateURLs), logger,
+			delivery.Options{Workers: cfg.DeliveryWorkers})
+		workers.Go(func() { dp.Run(ctx) })
+		logger.Info("delivery workers started", "workers", cfg.DeliveryWorkers)
+	}
+	defer workers.Wait()
 
 	srv := &http.Server{
 		Addr: cfg.HTTPAddr,
@@ -136,6 +150,7 @@ func serve(ctx context.Context, logger *slog.Logger) error {
 			connection.NewHandler(connections, sealer, projects.RequireKey),
 			routing.NewHandler(routing.NewStore(pool), connections, projects.RequireKey),
 			ingest.NewHandler(ingest.New(pool), connections, sealer, projects.RequireKey),
+			delivery.NewHandler(deliveries, projects.RequireKey),
 		),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

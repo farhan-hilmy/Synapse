@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"synapse/internal/connection"
+	"synapse/internal/delivery"
 	"synapse/internal/ingest"
 	"synapse/internal/platform/dbtest"
 	"synapse/internal/platform/secrets"
@@ -46,6 +47,7 @@ func newAPI(t *testing.T) *api {
 		connection.NewHandler(conns, sealer, projects.RequireKey),
 		routing.NewHandler(routing.NewStore(pool), conns, projects.RequireKey),
 		ingest.NewHandler(ingest.New(pool), conns, sealer, projects.RequireKey),
+		delivery.NewHandler(delivery.NewRepo(pool), projects.RequireKey),
 	)
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
