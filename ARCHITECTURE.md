@@ -1,0 +1,527 @@
+# Synapse — Architecture
+
+> **Synapse — Connect. Process. Understand.**
+
+## 1. Purpose
+
+Synapse is a central integration platform. An application connects to it once, through a webhook, an HTTP push or Synapse polling the application's API. From then on, Synapse handles ingestion, routing, retries, monitoring, reporting and artifact storage for it. The application doesn't write a producer, a consumer, a retry loop or a log store of its own.
+
+The MVP has to prove one thing. **Entropy** (the chaos-testing tool) hands its run results to Synapse **without any code change to Entropy**. It can then get back processing status, failure details, reports and downloadable artifacts.
+
+## 2. Key decisions
+
+| # | Decision | Why | What would reverse it |
+|---|---|---|---|
+| D1 | **Modular monolith, one Go binary** (`synapse serve` runs the API, workers and dashboard) | Required by the brief; simplest to run and debug | Different scaling needs for ingest and workers. Workers can already be turned off with a flag. |
+| D2 | **Postgres is both the store and the queue** (`FOR UPDATE SKIP LOCKED`). No RabbitMQ in the MVP. | The event and its deliveries are written in **one transaction**, so status is never half-written. That's what makes end-to-end tracking reliable. One less system to run. | Sustained load above roughly 1k events/s, or a need to fan out to external consumers. The queue sits behind a Go interface, so RabbitMQ can be added later. |
+| D3 | **Fan out when the event is ingested**: matching routes create `deliveries` in the ingest transaction | An event's work is known and recorded the moment it is accepted | Route changes don't apply to events already ingested, which is acceptable. |
+| D4 | **At-least-once delivery** | Exactly-once over HTTP isn't achievable. Receivers deduplicate on the `Synapse-Event-Id` header. | — |
+| D5 | **Logical separation with Postgres schemas** `core`, `msg`, `ops`, `report` | Covers "separate logs, messages and reports" without running several databases | Retention or compliance rules may later need separate databases. |
+| D6 | **Dashboard is read-only, server-rendered** (`html/template` + `embed`, no JS build) | Enough to inspect activity. Changes go through the API. | Users need to manage configuration from the UI. |
+| D7 | **Standard library `net/http`** (Go 1.22+ routing patterns), `pgx/v5`, `minio-go/v7`, SQL migrations embedded in the binary | Few dependencies; the same style as Entropy | — |
+
+## 3. Concepts
+
+```
+                ┌──────────────── Project (isolation boundary, API keys) ────────────────┐
+                │                                                                        │
+ webhook_in ──► │                                                                        │
+ POST /events ─►│  Event ──(routes: source + type + filter)──► Delivery ──► http_out     │──► destination
+ poll_http ───► │    │                                            │                      │
+ (Synapse pulls)│    └─ stored in msg.events                      └─ attempts in ops.*   │
+                │                                                                        │
+                │  Export ──► Artifact (MinIO/RustFS)   Reports = queries over msg + ops │
+                └────────────────────────────────────────────────────────────────────────┘
+```
+
+- **Project**: an isolation boundary. Every row has a `project_id`, and every API call is scoped to the project of its API key.
+- **Connection**: a configured endpoint of an outside application. There are three kinds:
+  - `webhook_in`: the application POSTs to Synapse, authenticated with an HMAC signature or a token.
+  - `poll_http`: Synapse polls the application's REST API. This is for applications that can't send webhooks, such as Entropy.
+  - `http_out`: a destination Synapse delivers events to, with signed requests.
+- **Event**: one fact that was received. It is immutable, has a `type` and a JSON `payload`, and is deduplicated by its idempotency key.
+- **Route**: a rule of the form (source connection?, event type?, filter) → destination connection, with its own retry policy.
+- **Delivery**: one event going to one destination. It has a status, an attempt count and the time of the next attempt.
+- **Export / Artifact**: an asynchronous report job and the file it produces in object storage.
+
+Events sent directly through `POST /v1/events` have no source connection. They behave like a built-in `api` source.
+
+## 4. Module layout
+
+```
+cmd/synapse/main.go                 serve | migrate
+internal/
+  project/      projects, API keys, auth middleware (project from key)
+  connection/   CRUD, per-kind config validation, sealed secrets
+  ingest/       POST /v1/events, POST /v1/hooks/{id}; event + deliveries in one transaction
+  poller/       poll_http scheduler: list → ready filter → detail → ingest
+  routing/      route CRUD, filter evaluator (shared with poller)
+  delivery/     worker pool, http_out client, signing, backoff, lease reaper, manual retry
+  monitor/      event timeline, connection health, summary report
+  export/       export jobs, CSV/JSON writers, artifact upload, download
+  dashboard/    read-only HTML pages
+  platform/     db (pgx + migrations), crypto (AES-GCM, HMAC), objstore (minio-go), httpx (errors, JSON, pagination), config
+migrations/     0001_init.sql, ...
+deploy/         compose.yaml (postgres + minio) for local dev
+examples/entropy/  setup script + demo receiver
+```
+
+Each module owns its tables and exposes a Go interface. Other modules call that interface and never touch its tables directly. The one exception is `ingest`, which writes `msg.events` and `msg.deliveries` in the same transaction, through `delivery`'s repository function that takes a `pgx.Tx`.
+
+## 5. Database schema
+
+PostgreSQL 16. IDs are UUIDv7, which sort by time and make good cursors. Every timestamp is `timestamptz`, in UTC.
+
+```sql
+CREATE SCHEMA core;    -- configuration
+CREATE SCHEMA msg;     -- messages: events and their deliveries
+CREATE SCHEMA ops;     -- operational logs: attempts, polls
+CREATE SCHEMA report;  -- exports and artifacts
+
+-- ───────────── core ─────────────
+CREATE TABLE core.projects (
+  id          uuid PRIMARY KEY,
+  slug        text NOT NULL UNIQUE CHECK (slug ~ '^[a-z0-9][a-z0-9-]{1,62}$'),
+  name        text NOT NULL,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE core.api_keys (
+  id           uuid PRIMARY KEY,
+  project_id   uuid NOT NULL REFERENCES core.projects(id) ON DELETE CASCADE,
+  name         text NOT NULL,
+  prefix       text NOT NULL,                 -- "syn_ab12cd34", shown in lists
+  token_hash   bytea NOT NULL UNIQUE,         -- sha256(token); the token is shown once
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  last_used_at timestamptz,
+  revoked_at   timestamptz
+);
+
+CREATE TABLE core.connections (
+  id                uuid PRIMARY KEY,
+  project_id        uuid NOT NULL REFERENCES core.projects(id) ON DELETE CASCADE,
+  name              text NOT NULL,
+  kind              text NOT NULL CHECK (kind IN ('webhook_in','poll_http','http_out')),
+  config            jsonb NOT NULL,           -- non-secret settings, validated per kind (§7)
+  secret            bytea,                    -- AES-256-GCM sealed JSON; write-only via API
+  enabled           boolean NOT NULL DEFAULT true,
+  next_poll_at      timestamptz,              -- poll_http only
+  poll_locked_until timestamptz,              -- poll_http only (lease)
+  created_at        timestamptz NOT NULL DEFAULT now(),
+  updated_at        timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (project_id, name)
+);
+CREATE INDEX connections_poll_due ON core.connections (next_poll_at)
+  WHERE kind = 'poll_http' AND enabled;
+
+CREATE TABLE core.routes (
+  id                        uuid PRIMARY KEY,
+  project_id                uuid NOT NULL REFERENCES core.projects(id) ON DELETE CASCADE,
+  name                      text NOT NULL,
+  source_connection_id      uuid REFERENCES core.connections(id) ON DELETE CASCADE, -- NULL = any source
+  event_type                text,                                                    -- NULL = any type
+  filter                    jsonb NOT NULL DEFAULT '[]',                             -- §7.4
+  destination_connection_id uuid NOT NULL REFERENCES core.connections(id) ON DELETE RESTRICT, -- kind http_out
+  max_attempts              int NOT NULL DEFAULT 5 CHECK (max_attempts BETWEEN 1 AND 20),
+  enabled                   boolean NOT NULL DEFAULT true,
+  created_at                timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (project_id, name)
+);
+
+-- ───────────── msg ─────────────
+CREATE TABLE msg.events (
+  id                   uuid PRIMARY KEY,
+  project_id           uuid NOT NULL REFERENCES core.projects(id) ON DELETE CASCADE,
+  source_connection_id uuid REFERENCES core.connections(id) ON DELETE SET NULL, -- NULL = direct API
+  type                 text NOT NULL,
+  idempotency_key      text NOT NULL,          -- defaults to the event id when the caller sends none
+  payload              jsonb NOT NULL,         -- at most 1 MiB
+  status               text NOT NULL CHECK (status IN ('no_route','pending','delivered','failed')),
+  received_at          timestamptz NOT NULL DEFAULT now(),
+  completed_at         timestamptz,            -- when the last delivery reached a terminal state
+  UNIQUE (project_id, idempotency_key)
+);
+CREATE INDEX events_project_time ON msg.events (project_id, received_at DESC);
+CREATE INDEX events_project_type ON msg.events (project_id, type, received_at DESC);
+CREATE INDEX events_project_status ON msg.events (project_id, status, received_at DESC);
+
+CREATE TABLE msg.deliveries (
+  id                        uuid PRIMARY KEY,
+  project_id                uuid NOT NULL,
+  event_id                  uuid NOT NULL REFERENCES msg.events(id) ON DELETE CASCADE,
+  route_id                  uuid NOT NULL REFERENCES core.routes(id) ON DELETE CASCADE,
+  destination_connection_id uuid NOT NULL REFERENCES core.connections(id),
+  status                    text NOT NULL CHECK (status IN ('pending','in_progress','succeeded','dead')),
+  attempts                  int NOT NULL DEFAULT 0,
+  max_attempts              int NOT NULL,
+  next_attempt_at           timestamptz NOT NULL DEFAULT now(),
+  locked_until              timestamptz,
+  last_error                text,
+  created_at                timestamptz NOT NULL DEFAULT now(),
+  completed_at              timestamptz,
+  UNIQUE (event_id, route_id)
+);
+CREATE INDEX deliveries_due ON msg.deliveries (next_attempt_at) WHERE status = 'pending';
+CREATE INDEX deliveries_lease ON msg.deliveries (locked_until) WHERE status = 'in_progress';
+
+-- ───────────── ops ─────────────
+CREATE TABLE ops.delivery_attempts (
+  id               bigserial PRIMARY KEY,
+  project_id       uuid NOT NULL,
+  delivery_id      uuid NOT NULL REFERENCES msg.deliveries(id) ON DELETE CASCADE,
+  attempt          int NOT NULL,
+  started_at       timestamptz NOT NULL,
+  duration_ms      int NOT NULL,
+  http_status      int,
+  outcome          text NOT NULL CHECK (outcome IN ('success','retryable_error','permanent_error')),
+  error            text,                      -- e.g. "HTTP 503: upstream unavailable", "dial tcp: timeout"
+  response_excerpt text                       -- first 2 KiB of the response body
+);
+CREATE INDEX delivery_attempts_delivery ON ops.delivery_attempts (delivery_id, attempt);
+
+CREATE TABLE ops.poll_runs (
+  id            bigserial PRIMARY KEY,
+  project_id    uuid NOT NULL,
+  connection_id uuid NOT NULL REFERENCES core.connections(id) ON DELETE CASCADE,
+  started_at    timestamptz NOT NULL,
+  duration_ms   int NOT NULL,
+  items_seen    int NOT NULL DEFAULT 0,       -- items in the list response
+  items_ready   int NOT NULL DEFAULT 0,       -- items that passed the ready filter
+  items_new     int NOT NULL DEFAULT 0,       -- items that became new events (the rest were duplicates)
+  error         text
+);
+CREATE INDEX poll_runs_connection ON ops.poll_runs (connection_id, started_at DESC);
+
+-- ───────────── report ─────────────
+CREATE TABLE report.exports (
+  id           uuid PRIMARY KEY,
+  project_id   uuid NOT NULL REFERENCES core.projects(id) ON DELETE CASCADE,
+  format       text NOT NULL CHECK (format IN ('csv','json')),
+  query        jsonb NOT NULL,                -- {type?, status?, source_connection_id?, from?, to?}
+  fields       jsonb NOT NULL DEFAULT '[]',   -- CSV columns from payload paths, e.g. ["payload.verdict"]
+  status       text NOT NULL CHECK (status IN ('queued','running','succeeded','failed')),
+  error        text,                          -- readable reason when status = failed
+  row_count    int,
+  attempts     int NOT NULL DEFAULT 0,
+  locked_until timestamptz,
+  requested_at timestamptz NOT NULL DEFAULT now(),
+  started_at   timestamptz,
+  finished_at  timestamptz
+);
+CREATE INDEX exports_queued ON report.exports (requested_at) WHERE status = 'queued';
+
+CREATE TABLE report.artifacts (
+  id           uuid PRIMARY KEY,
+  project_id   uuid NOT NULL REFERENCES core.projects(id) ON DELETE CASCADE,
+  export_id    uuid NOT NULL UNIQUE REFERENCES report.exports(id) ON DELETE CASCADE,
+  object_key   text NOT NULL,                 -- projects/{project_id}/exports/{export_id}.{ext}
+  content_type text NOT NULL,
+  size_bytes   bigint NOT NULL,
+  sha256       text NOT NULL,
+  created_at   timestamptz NOT NULL DEFAULT now()
+);
+```
+
+### State machines
+
+```
+event:     no_route                         (no route matched at ingest — terminal)
+           pending ──► delivered            (every delivery succeeded)
+                   └─► failed               (all deliveries terminal, ≥1 dead)
+           (a manual retry moves a failed event back to pending)
+
+delivery:  pending ──claim──► in_progress ──2xx──────────────► succeeded
+              ▲                   │──retryable, attempts < max──► pending (next_attempt_at = now + backoff)
+              │                   │──permanent, or attempts = max─► dead
+              └──── lease expired (worker crashed) ───┘
+           dead ──POST /v1/deliveries/{id}/retry──► pending (attempt budget reset)
+
+export:    queued ──► running ──► succeeded | failed   (up to 3 tries for infrastructure errors)
+```
+
+The event's `status` and `completed_at` are recalculated in the same transaction that moves a delivery to a terminal state.
+
+## 6. Processing
+
+All loops run as goroutines inside `synapse serve`. Each one claims work with a **lease** (`locked_until`), so several instances can run safely and a crashed worker's work is picked up again.
+
+| Loop | Interval | Claims with |
+|---|---|---|
+| Delivery workers (`SYNAPSE_DELIVERY_WORKERS`, default 4) | every 1 s when idle | `UPDATE msg.deliveries SET status='in_progress', attempts=attempts+1, locked_until=now()+'60s' WHERE id IN (SELECT id … WHERE status='pending' AND next_attempt_at<=now() ORDER BY next_attempt_at LIMIT $n FOR UPDATE SKIP LOCKED) RETURNING …` |
+| Lease reaper | every 15 s | resets `in_progress` rows whose lease has expired to `pending` |
+| Poll scheduler | every 1 s | claims `poll_http` connections with `next_poll_at <= now()`, sets the next `next_poll_at` |
+| Export worker | every 2 s | claims `queued` exports |
+
+**Ingest transaction**
+1. Validate: `type` matches `^[a-z0-9][a-z0-9._-]{0,127}$`, the payload is a JSON object of at most 1 MiB.
+2. `INSERT … ON CONFLICT (project_id, idempotency_key) DO NOTHING RETURNING id`. On conflict, return the existing event with `duplicate: true`.
+3. Evaluate the project's enabled routes. Insert one `delivery` per match. Set the event status to `pending`, or to `no_route` when nothing matched.
+4. Commit, then respond.
+
+**Delivery attempt**
+- `POST` to the destination URL with the [envelope](#delivery-envelope-what-a-destination-receives). The default timeout is 10 s.
+- Outcomes:
+  - `2xx` → `success`.
+  - `408`, `429`, `5xx`, network errors and timeouts → `retryable_error`.
+  - Other `4xx` → `permanent_error`, which goes straight to `dead`.
+- Backoff before attempt *n + 1* is `min(10s · 2^(n−1), 1h)` with ±20 % jitter. With the default `max_attempts = 5`, retries come after about 10 s, 20 s, 40 s and 80 s.
+- Every attempt writes one `ops.delivery_attempts` row: its timing, HTTP status, error and a response excerpt.
+
+**Poll cycle (`poll_http`)**
+1. `GET list_url` with the connection's auth headers.
+2. Take the item array, using the JSON path `items_path`, or the root when it is empty.
+3. Keep the items that pass the `ready` filter (for Entropy, `state == "done"`).
+4. For each ready item: if `detail_url` is set, `GET` it (with `{id}` replaced by the item's id). Then ingest the result with `idempotency_key = "<connection_id>:<id>"`.
+5. Write one `ops.poll_runs` row. Items seen before are just ingest duplicates, so polling is idempotent and needs no cursor.
+
+## 7. Connection configuration
+
+Secrets are sent once, are sealed with AES-256-GCM (key in `SYNAPSE_MASTER_KEY`), and are never returned. The API shows only `"has_secret": true`.
+
+### 8.1 `webhook_in`
+```json
+{
+  "kind": "webhook_in",
+  "config": {
+    "auth": "hmac_sha256",                 // or "token"
+    "signature_header": "X-Signature",     // hmac: hex(hmac_sha256(secret, raw body)), optional "sha256=" prefix
+    "event_type": "app.thing.happened",    // a fixed type, or…
+    "event_type_path": "type",             // …read the type from the body (one of the two)
+    "idempotency_path": "id"               // optional; otherwise the Idempotency-Key header; otherwise sha256(body)
+  },
+  "secret": { "key": "…" }                 // hmac key, or the bearer token when auth = "token"
+}
+```
+
+### 8.2 `poll_http`
+```json
+{
+  "kind": "poll_http",
+  "config": {
+    "list_url": "http://127.0.0.1:7400/api/runs",
+    "items_path": "",                      // "" = the response itself is the array
+    "id_path": "id",
+    "ready": [{ "path": "state", "op": "eq", "value": "done" }],
+    "detail_url": "http://127.0.0.1:7400/api/runs/{id}",   // optional
+    "event_type": "entropy.run.finished",
+    "interval_sec": 30,                    // 5..3600
+    "timeout_sec": 10
+  },
+  "secret": { "headers": { "Authorization": "Bearer …" } } // optional
+}
+```
+
+### 8.3 `http_out`
+```json
+{
+  "kind": "http_out",
+  "config": { "url": "https://ops.example.com/hooks/synapse", "timeout_sec": 10 },
+  "secret": { "signing_key": "…", "headers": { "Authorization": "Bearer …" } }  // both optional
+}
+```
+
+### 8.4 Filters (routes and poll `ready`)
+A filter is a list of conditions, joined with AND. `path` is a dotted path. For a route, the root has `type` and `payload`. For poll `ready`, the root is the list item.
+```json
+[{ "path": "payload.verdict", "op": "in", "value": ["failed", "inconclusive"] }]
+```
+Operators: `eq`, `neq`, `in`, `exists`. An empty list matches everything. Nothing more expressive (OR, regex, transforms) in the MVP.
+
+### Delivery envelope (what a destination receives)
+```
+POST <url>
+Content-Type: application/json
+Synapse-Event-Id: 0193…        ← receivers deduplicate on this (at-least-once)
+Synapse-Delivery-Id: 0193…
+Synapse-Attempt: 2
+Synapse-Signature: t=1764480000,v1=<hex hmac_sha256(signing_key, "<t>.<body>")>   (when signing_key is set)
+
+{ "id": "0193…", "type": "entropy.run.finished", "project": "entropy",
+  "received_at": "2026-11-30T03:00:00Z", "payload": { … } }
+```
+
+## 8. API contracts
+
+The base path is `/v1`. Requests and responses are JSON.
+
+**Authentication**
+- Admin endpoints use `Authorization: Bearer $SYNAPSE_ADMIN_TOKEN`.
+- Every other endpoint uses `Authorization: Bearer <project API key>`. The project comes from the key.
+- A resource that belongs to another project returns `404`, never `403`, so its existence isn't revealed.
+
+**Errors**
+```json
+{ "error": { "code": "validation_failed", "message": "config.list_url is required", "details": { "field": "config.list_url" } } }
+```
+| HTTP | `code` |
+|---|---|
+| 400 | `invalid_request` (malformed JSON or query) |
+| 401 | `unauthorized` |
+| 404 | `not_found` |
+| 409 | `conflict` (duplicate name, delivery not in a retryable state, export not ready) |
+| 413 | `payload_too_large` |
+| 422 | `validation_failed` |
+| 503 | `unavailable` (database or object storage down) |
+
+**Pagination**: `?limit=` (default 50, max 200) and `?cursor=`. The response looks like `{ "items": [...], "next_cursor": "…" | null }`.
+
+### 9.1 Admin
+| Method | Path | Body → Response |
+|---|---|---|
+| POST | `/v1/admin/projects` | `{slug, name}` → `201` project |
+| GET | `/v1/admin/projects` | → list |
+| POST | `/v1/admin/projects/{id}/api-keys` | `{name}` → `201 {id, name, prefix, token}`. The **token is shown only once**. |
+| DELETE | `/v1/admin/projects/{id}/api-keys/{key_id}` | → `204` (revokes the key) |
+
+### 9.2 Configuration (project key)
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/v1/connections` | `{name, kind, config, secret?}` → `201` connection (with `has_secret`) |
+| GET | `/v1/connections` · `/v1/connections/{id}` | |
+| PATCH | `/v1/connections/{id}` | Any of `name`, `config`, `secret`, `enabled`. `config` is replaced as a whole. |
+| DELETE | `/v1/connections/{id}` | `409` if a route still uses it as its destination |
+| POST | `/v1/connections/{id}/poll` | `poll_http` only: poll now, wait for the result, return the `poll_run` |
+| POST | `/v1/routes` | `{name, source_connection_id?, event_type?, filter?, destination_connection_id, max_attempts?}` → `201` |
+| GET / PATCH / DELETE | `/v1/routes` · `/v1/routes/{id}` | |
+
+### 9.3 Ingest
+**`POST /v1/events`** (project key)
+```
+Idempotency-Key: run-42        (optional; recommended)
+{ "type": "app.order.created", "payload": { … } }
+```
+- `202 {"event_id": "…", "status": "pending" | "no_route", "duplicate": false}` for a new event.
+- `200 {"event_id": "<existing>", "status": "<current>", "duplicate": true}` when the idempotency key was already used.
+
+**`POST /v1/hooks/{connection_id}`** (no project key; authenticated by the connection's secret). The response matches `POST /v1/events`. A bad signature or token returns `401`. A disabled connection returns `404`.
+
+### 9.4 Monitoring
+**`GET /v1/events`** `?type=&status=&source_connection_id=&from=&to=&limit=&cursor=` → summaries, without the payload.
+
+**`GET /v1/events/{id}`** returns the full timeline:
+```json
+{
+  "id": "0193…", "type": "entropy.run.finished", "status": "failed",
+  "source": { "connection_id": "0193…", "name": "entropy-runs", "kind": "poll_http" },
+  "idempotency_key": "0193…:run_7f3a", "received_at": "…", "completed_at": "…",
+  "payload": { "id": "run_7f3a", "experiment": "redis-down", "verdict": "failed", "reason": "…" },
+  "deliveries": [{
+    "id": "0193…", "route": "failed-runs", "destination": "ops-webhook",
+    "status": "dead", "attempts": 5, "max_attempts": 5, "last_error": "HTTP 503: service unavailable",
+    "attempt_history": [
+      { "attempt": 1, "started_at": "…", "duration_ms": 41, "http_status": 503,
+        "outcome": "retryable_error", "error": "HTTP 503: service unavailable", "response_excerpt": "…" }
+    ]
+  }]
+}
+```
+
+**`POST /v1/deliveries/{id}/retry`** works only on `dead` deliveries (otherwise `409`). It moves the delivery to `pending` with a fresh attempt budget and returns `202`.
+
+**`GET /v1/connections/{id}/health`** `?window=1h` (between 5m and 7d):
+```json
+{
+  "connection_id": "…", "kind": "poll_http", "status": "healthy",
+  "last_success_at": "…", "last_error": { "at": "…", "message": "dial tcp 127.0.0.1:7400: connection refused" },
+  "window": "1h",
+  "polls":      { "total": 120, "failed": 0, "items_new": 7, "p50_ms": 12, "p95_ms": 40 },
+  "deliveries": null
+}
+```
+For `http_out` connections, `deliveries` is `{succeeded, retried, dead, p50_ms, p95_ms}` and `polls` is `null`.
+
+Status rules:
+- `down`: the last 3 polls or attempts failed.
+- `degraded`: at least one failure in the window.
+- `healthy`: activity in the window with no failures.
+- `unknown`: no activity.
+
+**`GET /v1/reports/summary`** `?from=&to=` (default: the last 24 h):
+```json
+{
+  "from": "…", "to": "…",
+  "events":     { "total": 31, "by_status": { "delivered": 4, "failed": 1, "no_route": 26, "pending": 0 },
+                  "by_type": { "entropy.run.finished": 31 } },
+  "deliveries": { "succeeded": 4, "dead": 1, "retries": 6, "success_rate": 0.8 },
+  "latency_ms": { "p50": 230, "p95": 81000 },     // received_at → completed_at, completed events only
+  "top_errors": [{ "error": "HTTP 503: service unavailable", "count": 5 }]
+}
+```
+
+### 9.5 Export and artifacts
+**`POST /v1/exports`**
+```json
+{ "format": "csv",
+  "query":  { "type": "entropy.run.finished", "from": "2026-11-01T00:00:00Z", "to": "2026-12-01T00:00:00Z" },
+  "fields": ["payload.experiment", "payload.verdict", "payload.reason", "payload.startedAt"] }
+```
+→ `202 {"export_id": "…", "status": "queued"}`
+
+The query is limited to 100 000 rows; a larger result is refused with `422`.
+- **CSV** columns are `event_id, type, status, received_at`, followed by `fields`. When `fields` is empty, a `payload` column holds the JSON.
+- **JSON** is a JSON Lines file of full events.
+
+**`GET /v1/exports/{id}`**
+```json
+{ "id": "…", "status": "failed", "format": "csv", "row_count": null,
+  "error": "object storage unavailable: dial tcp minio:9000: connection refused (after 3 attempts)",
+  "requested_at": "…", "finished_at": "…", "artifact": null }
+```
+When it succeeds, `artifact` is `{id, size_bytes, sha256, content_type}`.
+
+**`GET /v1/exports/{id}/download`**
+- Default: `302` to a presigned URL that is valid for 15 minutes.
+- `?mode=url`: `200 {"url": "…", "expires_at": "…"}`.
+- `?mode=stream`: streams the file through Synapse, for clients that can't reach object storage.
+- `409` if the export hasn't succeeded.
+
+### 9.6 Service
+- `GET /healthz`: is the process alive.
+- `GET /readyz`: checks Postgres and object storage. Returns `503` with the failing dependency.
+
+## 9. Dashboard
+
+The dashboard is at `/ui`. You log in with the admin token, which is then kept in an HttpOnly cookie. It is read-only and has three pages:
+
+1. **Projects**: a list with 24-hour event counts.
+2. **Project overview**: the summary report, connection health cards, and events with a type and status filter.
+3. **Event detail**: the timeline from §8.4, plus the exports list with download links.
+
+## 10. Security
+
+- **API keys**: 32 random bytes as `syn_<base62>`. Only the SHA-256 hash is stored. Keys can be revoked.
+- **Connection secrets**: AES-256-GCM, with the key from `SYNAPSE_MASTER_KEY` (32 bytes, base64). Secrets never appear in API responses, logs or exports.
+- **Webhooks**: HMAC signatures are compared in constant time.
+- **Project isolation**: every repository function takes `projectID` from the auth context. No query runs without it.
+- **Known MVP risk (SSRF)**: `poll_http` and `http_out` URLs may point to private addresses, because Entropy listens on `127.0.0.1`. `SYNAPSE_BLOCK_PRIVATE_URLS=true` turns that off where it matters.
+
+## 11. Configuration (environment)
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `SYNAPSE_HTTP_ADDR` | `:8080` | Listen address |
+| `SYNAPSE_DATABASE_URL` | — | Postgres DSN |
+| `SYNAPSE_ADMIN_TOKEN` | — | Admin API and dashboard login |
+| `SYNAPSE_MASTER_KEY` | — | base64 32-byte key used to seal connection secrets |
+| `SYNAPSE_S3_ENDPOINT` / `_ACCESS_KEY` / `_SECRET_KEY` / `_BUCKET` / `_USE_SSL` | — / — / — / `synapse-artifacts` / `false` | MinIO or RustFS |
+| `SYNAPSE_DELIVERY_WORKERS` | `4` | Delivery concurrency; `0` turns the workers off on this instance |
+| `SYNAPSE_RUN_WORKERS` | `true` | Run the background loops in this process |
+| `SYNAPSE_BLOCK_PRIVATE_URLS` | `false` | SSRF guard for outgoing requests |
+
+Synapse refuses to start if a required variable is missing or invalid.
+
+## 12. Example integration: Entropy
+
+Entropy exposes `GET /api/runs` (the latest runs, newest first) and `GET /api/runs/{id}` (snapshot, timeline and assertion results). A run is finished when `state == "done"`, and its `verdict` is one of `passed | failed | inconclusive | aborted`. Entropy sends no webhooks and publishes nothing. Entropy is not modified.
+
+**Setup** (`examples/entropy/setup.sh`, using the API only):
+1. Create project `entropy` and an API key.
+2. Create a `poll_http` connection `entropy-runs` with the config from §7.2.
+3. Create an `http_out` connection `ops-webhook`, pointing at `examples/entropy/receiver`. This tiny Go receiver logs what it receives and can be told to fail (`?fail=503`) to show retries.
+4. Create a route `failed-runs`: source `entropy-runs`, type `entropy.run.finished`, filter `payload.verdict in [failed, inconclusive]`, destination `ops-webhook`.
+
+## 13. Out of scope for the MVP
+
+Payload transformation or a mapping DSL; OR and regex filters; RabbitMQ or Kafka backends; email and Teams notifications as built-in destinations; scheduled or recurring exports; retention and purge jobs; RBAC and users (there is only an admin token plus project keys); editing configuration from the dashboard; multiple regions; OpenTelemetry export; rate limiting per project.
+
+Each of these fits the design without a schema rewrite: a new connection `kind`, a new column, or a new worker.
