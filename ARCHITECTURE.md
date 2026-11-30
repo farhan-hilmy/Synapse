@@ -55,7 +55,8 @@ internal/
   connection/   CRUD, per-kind config validation, sealed secrets
   ingest/       POST /v1/events, POST /v1/hooks/{id}; event + deliveries in one transaction
   poller/       poll_http scheduler: list → ready filter → detail → ingest
-  routing/      route CRUD, filter evaluator (shared with poller)
+  filter/       filter evaluator (§7.4), shared by routes and the poller's ready check
+  routing/      route CRUD and matching
   delivery/     worker pool, http_out client, signing, backoff, lease reaper, manual retry
   monitor/      event timeline, connection health, summary report
   export/       export jobs, CSV/JSON writers, artifact upload, download
@@ -109,7 +110,8 @@ CREATE TABLE core.connections (
   poll_locked_until timestamptz,              -- poll_http only (lease)
   created_at        timestamptz NOT NULL DEFAULT now(),
   updated_at        timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (project_id, name)
+  UNIQUE (project_id, name),
+  UNIQUE (project_id, id)                     -- target of the routes' project-scoped foreign keys
 );
 CREATE INDEX connections_poll_due ON core.connections (next_poll_at)
   WHERE kind = 'poll_http' AND enabled;
@@ -118,14 +120,20 @@ CREATE TABLE core.routes (
   id                        uuid PRIMARY KEY,
   project_id                uuid NOT NULL REFERENCES core.projects(id) ON DELETE CASCADE,
   name                      text NOT NULL,
-  source_connection_id      uuid REFERENCES core.connections(id) ON DELETE CASCADE, -- NULL = any source
-  event_type                text,                                                    -- NULL = any type
-  filter                    jsonb NOT NULL DEFAULT '[]',                             -- §7.4
-  destination_connection_id uuid NOT NULL REFERENCES core.connections(id) ON DELETE RESTRICT, -- kind http_out
+  source_connection_id      uuid,                    -- NULL = any source; kind webhook_in or poll_http
+  event_type                text,                    -- NULL = any type
+  filter                    jsonb NOT NULL DEFAULT '[]', -- §7.4
+  destination_connection_id uuid NOT NULL,           -- kind http_out
   max_attempts              int NOT NULL DEFAULT 5 CHECK (max_attempts BETWEEN 1 AND 20),
   enabled                   boolean NOT NULL DEFAULT true,
   created_at                timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (project_id, name)
+  updated_at                timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (project_id, name),
+  -- Composite keys: a route can never point at another project's connection.
+  FOREIGN KEY (project_id, source_connection_id)
+    REFERENCES core.connections (project_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (project_id, destination_connection_id)
+    REFERENCES core.connections (project_id, id) ON DELETE RESTRICT
 );
 
 -- ───────────── msg ─────────────
@@ -382,11 +390,11 @@ A project key can check itself with **`GET /v1/project`**, which returns the key
 |---|---|---|
 | POST | `/v1/connections` | `{name, kind, config, secret?}` → `201` connection (with `has_secret`) |
 | GET | `/v1/connections` · `/v1/connections/{id}` | |
-| PATCH | `/v1/connections/{id}` | Any of `name`, `config`, `secret`, `enabled`. `config` is replaced as a whole. |
-| DELETE | `/v1/connections/{id}` | `409` if a route still uses it as its destination |
+| PATCH | `/v1/connections/{id}` | Any of `name`, `config`, `secret`, `enabled`. `config` is replaced as a whole. `"secret": null` removes the secret (`422` for `webhook_in`, which needs one). `kind` can't change. |
+| DELETE | `/v1/connections/{id}` | `409` if a route still uses it as its destination. Routes that use it as their source are deleted with it. |
 | POST | `/v1/connections/{id}/poll` | `poll_http` only: poll now, wait for the result, return the `poll_run` |
 | POST | `/v1/routes` | `{name, source_connection_id?, event_type?, filter?, destination_connection_id, max_attempts?}` → `201` |
-| GET / PATCH / DELETE | `/v1/routes` · `/v1/routes/{id}` | |
+| GET / PATCH / DELETE | `/v1/routes` · `/v1/routes/{id}` | PATCH takes any create field; `null` clears `source_connection_id`, `event_type` or `filter`. Both connections must be in the project: the source a `webhook_in` or `poll_http`, the destination an `http_out` (else `422` naming the field). |
 
 ### 8.3 Ingest
 **`POST /v1/events`** (project key)

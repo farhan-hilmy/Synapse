@@ -18,10 +18,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"synapse"
+	"synapse/internal/connection"
 	"synapse/internal/platform/config"
 	"synapse/internal/platform/db"
 	"synapse/internal/platform/objstore"
+	"synapse/internal/platform/secrets"
 	"synapse/internal/project"
+	"synapse/internal/routing"
 	"synapse/internal/server"
 )
 
@@ -117,11 +120,20 @@ func serve(ctx context.Context, logger *slog.Logger) error {
 	}
 	cancel()
 
+	sealer, err := secrets.NewSealer(cfg.MasterKey)
+	if err != nil {
+		return err
+	}
+	projects := project.NewHandler(project.NewStore(pool), cfg.AdminToken)
+	connections := connection.NewStore(pool)
+
 	srv := &http.Server{
 		Addr: cfg.HTTPAddr,
 		Handler: server.New(logger,
 			[]server.Checker{db.Checker{Pool: pool}, store},
-			project.NewHandler(project.NewStore(pool), cfg.AdminToken),
+			projects,
+			connection.NewHandler(connections, sealer, projects.RequireKey),
+			routing.NewHandler(routing.NewStore(pool), connections, projects.RequireKey),
 		),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

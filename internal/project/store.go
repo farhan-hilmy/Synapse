@@ -7,9 +7,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"synapse/internal/platform/db"
 	"synapse/internal/platform/httpx"
 )
 
@@ -27,7 +27,7 @@ func (s *Store) CreateProject(ctx context.Context, p Project) (Project, error) {
 	err := s.pool.QueryRow(ctx,
 		`INSERT INTO core.projects (id, slug, name) VALUES ($1, $2, $3) RETURNING created_at`,
 		p.ID, p.Slug, p.Name).Scan(&p.CreatedAt)
-	if isUniqueViolation(err) {
+	if db.IsUniqueViolation(err) {
 		return Project{}, ErrSlugTaken
 	}
 	return p, err
@@ -102,9 +102,4 @@ func (s *Store) Authenticate(ctx context.Context, hash []byte) (APIKey, error) {
 		}
 	}
 	return k, nil
-}
-
-func isUniqueViolation(err error) bool {
-	pgErr, ok := errors.AsType[*pgconn.PgError](err)
-	return ok && pgErr.Code == "23505"
 }

@@ -1,0 +1,130 @@
+package connection
+
+import (
+	"encoding/json"
+	"errors"
+	"testing"
+)
+
+func fieldOf(err error) string {
+	if fe, ok := errors.AsType[*FieldError](err); ok {
+		return fe.Field
+	}
+	return ""
+}
+
+func TestNormalizeConfigDefaults(t *testing.T) {
+	cases := []struct {
+		kind Kind
+		in   string
+		want string
+	}{
+		{KindWebhookIn, `{"auth":"hmac_sha256","event_type":"app.order.created"}`,
+			`{"auth":"hmac_sha256","signature_header":"X-Signature","event_type":"app.order.created"}`},
+		{KindWebhookIn, `{"auth":"token","event_type_path":"type","idempotency_path":"id"}`,
+			`{"auth":"token","event_type_path":"type","idempotency_path":"id"}`},
+		{KindPollHTTP, `{"list_url":"http://127.0.0.1:7400/api/runs","id_path":"id","event_type":"entropy.run.finished",
+			"ready":[{"path":"state","op":"eq","value":"done"}],"detail_url":"http://127.0.0.1:7400/api/runs/{id}"}`,
+			`{"list_url":"http://127.0.0.1:7400/api/runs","items_path":"","id_path":"id","ready":[{"path":"state","op":"eq","value":"done"}],"detail_url":"http://127.0.0.1:7400/api/runs/{id}","event_type":"entropy.run.finished","interval_sec":30,"timeout_sec":10}`},
+		{KindHTTPOut, `{"url":"https://ops.example.com/hook"}`,
+			`{"url":"https://ops.example.com/hook","timeout_sec":10}`},
+	}
+	for _, tc := range cases {
+		got, err := NormalizeConfig(tc.kind, json.RawMessage(tc.in))
+		if err != nil {
+			t.Errorf("%s %s: %v", tc.kind, tc.in, err)
+			continue
+		}
+		if string(got) != tc.want {
+			t.Errorf("%s:\n got %s\nwant %s", tc.kind, got, tc.want)
+		}
+	}
+}
+
+func TestNormalizeConfigRejects(t *testing.T) {
+	poll := func(extra string) string {
+		return `{"list_url":"http://h/runs","id_path":"id","event_type":"e.t"` + extra + `}`
+	}
+	cases := []struct {
+		kind  Kind
+		in    string
+		field string
+	}{
+		{KindHTTPOut, ``, "config"},
+		{KindHTTPOut, `null`, "config"},
+		{KindHTTPOut, `{"url":"https://h","extra":1}`, "config"},
+		{KindHTTPOut, `{"url":"ftp://h"}`, "config.url"},
+		{KindHTTPOut, `{"url":"/relative"}`, "config.url"},
+		{KindHTTPOut, `{"url":"https://user:pw@h"}`, "config.url"},
+		{KindHTTPOut, `{"url":"https://h","timeout_sec":61}`, "config.timeout_sec"},
+		{KindWebhookIn, `{"auth":"basic","event_type":"e"}`, "config.auth"},
+		{KindWebhookIn, `{"auth":"token","signature_header":"X-S","event_type":"e"}`, "config.signature_header"},
+		{KindWebhookIn, `{"auth":"hmac_sha256","signature_header":"Bad Header","event_type":"e"}`, "config.signature_header"},
+		{KindWebhookIn, `{"auth":"token"}`, "config.event_type"},
+		{KindWebhookIn, `{"auth":"token","event_type":"e","event_type_path":"type"}`, "config.event_type"},
+		{KindWebhookIn, `{"auth":"token","event_type":"Bad Type"}`, "config.event_type"},
+		{KindPollHTTP, `{"id_path":"id","event_type":"e"}`, "config.list_url"},
+		{KindPollHTTP, `{"list_url":"http://h/runs","event_type":"e"}`, "config.id_path"},
+		{KindPollHTTP, `{"list_url":"http://h/runs","id_path":"id"}`, "config.event_type"},
+		{KindPollHTTP, poll(`,"detail_url":"http://h/runs"`), "config.detail_url"},
+		{KindPollHTTP, poll(`,"interval_sec":1`), "config.interval_sec"},
+		{KindPollHTTP, poll(`,"items_path":".bad"`), "config.items_path"},
+		{KindPollHTTP, poll(`,"ready":[{"path":"state","op":"gt","value":1}]`), "config.ready"},
+		{"smtp", `{}`, "kind"},
+	}
+	for _, tc := range cases {
+		_, err := NormalizeConfig(tc.kind, json.RawMessage(tc.in))
+		if got := fieldOf(err); got != tc.field {
+			t.Errorf("%s %s: field = %q (err %v), want %q", tc.kind, tc.in, got, err, tc.field)
+		}
+	}
+}
+
+func TestValidateSecret(t *testing.T) {
+	ok := []struct {
+		kind Kind
+		in   string
+	}{
+		{KindWebhookIn, `{"key":"0123456789abcdef"}`},
+		{KindPollHTTP, `{"headers":{"Authorization":"Bearer x"}}`},
+		{KindPollHTTP, `{}`},
+		{KindHTTPOut, `{"signing_key":"0123456789abcdef","headers":{"X-Api-Key":"k"}}`},
+	}
+	for _, tc := range ok {
+		if _, err := ValidateSecret(tc.kind, json.RawMessage(tc.in)); err != nil {
+			t.Errorf("%s %s: %v", tc.kind, tc.in, err)
+		}
+	}
+	bad := []struct {
+		kind  Kind
+		in    string
+		field string
+	}{
+		{KindWebhookIn, `{"key":"short"}`, "secret.key"},
+		{KindWebhookIn, `{"token":"0123456789abcdef"}`, "secret"},
+		{KindHTTPOut, `{"signing_key":"short"}`, "secret.signing_key"},
+		{KindHTTPOut, `{"headers":{"Content-Type":"x"}}`, "secret.headers"},
+		{KindHTTPOut, `{"headers":{"synapse-event-id":"x"}}`, "secret.headers"},
+		{KindPollHTTP, `{"headers":{"Bad Name":"x"}}`, "secret.headers"},
+		{KindPollHTTP, `{"headers":{"X-A":"line\nbreak"}}`, "secret.headers"},
+	}
+	for _, tc := range bad {
+		_, err := ValidateSecret(tc.kind, json.RawMessage(tc.in))
+		if got := fieldOf(err); got != tc.field {
+			t.Errorf("%s %s: field = %q (err %v), want %q", tc.kind, tc.in, got, err, tc.field)
+		}
+	}
+}
+
+func TestValidEventType(t *testing.T) {
+	for _, s := range []string{"a", "entropy.run.finished", "app_x-1.y"} {
+		if !ValidEventType(s) {
+			t.Errorf("%q rejected", s)
+		}
+	}
+	for _, s := range []string{"", ".a", "A", "a b", string(make([]byte, 129))} {
+		if ValidEventType(s) {
+			t.Errorf("%q accepted", s)
+		}
+	}
+}
