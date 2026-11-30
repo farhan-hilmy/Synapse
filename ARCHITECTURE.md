@@ -197,6 +197,7 @@ CREATE TABLE ops.poll_runs (
   started_at    timestamptz NOT NULL,
   duration_ms   int NOT NULL,
   items_seen    int NOT NULL DEFAULT 0,       -- items in the list response
+  trigger       text NOT NULL CHECK (trigger IN ('schedule','manual')),
   items_ready   int NOT NULL DEFAULT 0,       -- items that passed the ready filter
   items_new     int NOT NULL DEFAULT 0,       -- items that became new events (the rest were duplicates)
   error         text
@@ -283,11 +284,16 @@ A worker only records an attempt while it still holds the lease (`status = 'in_p
 - Every attempt writes one `ops.delivery_attempts` row: its timing, HTTP status, error and a response excerpt.
 
 **Poll cycle (`poll_http`)**
-1. `GET list_url` with the connection's auth headers.
+1. `GET list_url` with the connection's auth headers. A non-2xx answer, a timeout, or a response over 10 MiB fails the whole poll.
 2. Take the item array, using the JSON path `items_path`, or the root when it is empty.
-3. Keep the items that pass the `ready` filter (for Entropy, `state == "done"`).
-4. For each ready item: if `detail_url` is set, `GET` it (with `{id}` replaced by the item's id). Then ingest the result with `idempotency_key = "<connection_id>:<id>"`.
-5. Write one `ops.poll_runs` row. Items seen before are just ingest duplicates, so polling is idempotent and needs no cursor.
+3. Keep the items that pass the `ready` filter (for Entropy, `state == "done"`) and have a string or number at `id_path`.
+4. Drop items whose key `"<connection_id>:<id>"` already has an event. This one query means known items cost no detail requests.
+5. For each remaining item: if `detail_url` is set, `GET` it (with `{id}` replaced by the URL-escaped id). Then ingest the result, or the list item itself, with that key.
+6. Write one `ops.poll_runs` row, with `trigger` set to `schedule` or `manual`.
+
+A problem with one item (no id, a failed detail request, an invalid payload) doesn't stop the others. The run's `error` holds the first problem plus a count of the rest. A failed item wasn't ingested, so the next poll tries it again. Polling is idempotent and needs no cursor.
+
+The scheduler claims a due connection with a 5-minute lease (`poll_locked_until`) and sets the next `next_poll_at` at once, one interval after the poll *starts*. Different connections are polled in parallel. A new or re-enabled connection has no `next_poll_at`, so it's polled straight away.
 
 ## 7. Connection configuration
 
@@ -399,7 +405,7 @@ A project key can check itself with **`GET /v1/project`**, which returns the key
 | GET | `/v1/connections` · `/v1/connections/{id}` | |
 | PATCH | `/v1/connections/{id}` | Any of `name`, `config`, `secret`, `enabled`. `config` is replaced as a whole. `"secret": null` removes the secret (`422` for `webhook_in`, which needs one). `kind` can't change. |
 | DELETE | `/v1/connections/{id}` | `409` if a route still uses it as its destination. Routes that use it as their source are deleted with it. |
-| POST | `/v1/connections/{id}/poll` | `poll_http` only: poll now, wait for the result, return the `poll_run` |
+| POST | `/v1/connections/{id}/poll` | Poll now, wait for the result and return the `poll_run` (`200`, even if the run recorded errors). `409` if the connection isn't `poll_http`, is disabled, or is already being polled. |
 | POST | `/v1/routes` | `{name, source_connection_id?, event_type?, filter?, destination_connection_id, max_attempts?}` → `201` |
 | GET / PATCH / DELETE | `/v1/routes` · `/v1/routes/{id}` | PATCH takes any create field; `null` clears `source_connection_id`, `event_type` or `filter`. Both connections must be in the project: the source a `webhook_in` or `poll_http`, the destination an `http_out` (else `422` naming the field). |
 
@@ -532,7 +538,7 @@ The dashboard is at `/ui`. You log in with the admin token, which is then kept i
 | `SYNAPSE_MASTER_KEY` | — | base64 32-byte key used to seal connection secrets |
 | `SYNAPSE_S3_ENDPOINT` / `_ACCESS_KEY` / `_SECRET_KEY` / `_BUCKET` / `_USE_SSL` | — / — / — / `synapse-artifacts` / `false` | MinIO or RustFS |
 | `SYNAPSE_DELIVERY_WORKERS` | `4` | Delivery concurrency; `0` turns the workers off on this instance |
-| `SYNAPSE_RUN_WORKERS` | `true` | Run the background loops in this process (added with the poller; today `SYNAPSE_DELIVERY_WORKERS=0` turns delivery off) |
+| `SYNAPSE_RUN_WORKERS` | `true` | Run the background loops (delivery, polling) in this process |
 | `SYNAPSE_BLOCK_PRIVATE_URLS` | `false` | SSRF guard for outgoing requests |
 
 Synapse refuses to start if a required variable is missing or invalid.

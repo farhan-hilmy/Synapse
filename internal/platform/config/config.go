@@ -18,6 +18,7 @@ type Config struct {
 	MasterKey   []byte // 32-byte key that seals connection secrets
 	S3          S3
 
+	RunWorkers       bool // run background loops (delivery, polling) in this process
 	DeliveryWorkers  int  // concurrent deliveries in this process; 0 turns delivery off here
 	BlockPrivateURLs bool // refuse outgoing requests to private addresses (SSRF guard)
 }
@@ -51,6 +52,7 @@ func Load(getenv func(string) string) (Config, error) {
 			Bucket:    r.get("SYNAPSE_S3_BUCKET", "synapse-artifacts"),
 			UseSSL:    r.boolean("SYNAPSE_S3_USE_SSL", false),
 		},
+		RunWorkers:       r.boolean("SYNAPSE_RUN_WORKERS", true),
 		DeliveryWorkers:  r.intRange("SYNAPSE_DELIVERY_WORKERS", 4, 0, 256),
 		BlockPrivateURLs: r.boolean("SYNAPSE_BLOCK_PRIVATE_URLS", false),
 	}

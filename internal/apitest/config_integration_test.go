@@ -20,7 +20,9 @@ import (
 	"synapse/internal/delivery"
 	"synapse/internal/ingest"
 	"synapse/internal/platform/dbtest"
+	"synapse/internal/platform/outbound"
 	"synapse/internal/platform/secrets"
+	"synapse/internal/poller"
 	"synapse/internal/project"
 	"synapse/internal/routing"
 	"synapse/internal/server"
@@ -32,6 +34,7 @@ type api struct {
 	t      *testing.T
 	srv    *httptest.Server
 	sealer *secrets.Sealer
+	poller *poller.Poller
 }
 
 func newAPI(t *testing.T) *api {
@@ -42,16 +45,20 @@ func newAPI(t *testing.T) *api {
 	}
 	projects := project.NewHandler(project.NewStore(pool), adminToken)
 	conns := connection.NewStore(pool)
-	h := server.New(slog.New(slog.NewTextHandler(io.Discard, nil)), nil,
+	ing := ingest.New(pool)
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	poll := poller.New(poller.NewRepo(pool), ing, sealer, outbound.NewClient(false), quiet, poller.Options{})
+	h := server.New(quiet, nil,
 		projects,
 		connection.NewHandler(conns, sealer, projects.RequireKey),
 		routing.NewHandler(routing.NewStore(pool), conns, projects.RequireKey),
-		ingest.NewHandler(ingest.New(pool), conns, sealer, projects.RequireKey),
+		ingest.NewHandler(ing, conns, sealer, projects.RequireKey),
 		delivery.NewHandler(delivery.NewRepo(pool), projects.RequireKey),
+		poller.NewHandler(poll, projects.RequireKey),
 	)
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	return &api{t: t, srv: srv, sealer: sealer}
+	return &api{t: t, srv: srv, sealer: sealer, poller: poll}
 }
 
 type resp struct {

@@ -27,6 +27,7 @@ import (
 	"synapse/internal/platform/objstore"
 	"synapse/internal/platform/outbound"
 	"synapse/internal/platform/secrets"
+	"synapse/internal/poller"
 	"synapse/internal/project"
 	"synapse/internal/routing"
 	"synapse/internal/server"
@@ -132,15 +133,21 @@ func serve(ctx context.Context, logger *slog.Logger) error {
 	connections := connection.NewStore(pool)
 	deliveries := delivery.NewRepo(pool)
 
-	// Background work stops when ctx is cancelled; in-flight attempts finish first.
+	ingester := ingest.New(pool)
+	client := outbound.NewClient(cfg.BlockPrivateURLs)
+	poll := poller.New(poller.NewRepo(pool), ingester, sealer, client, logger, poller.Options{})
+
+	// Background work stops when ctx is cancelled; in-flight attempts and polls finish first.
 	var workers sync.WaitGroup
-	if cfg.DeliveryWorkers > 0 {
-		dp := delivery.NewPool(deliveries, connections, sealer, outbound.NewClient(cfg.BlockPrivateURLs), logger,
-			delivery.Options{Workers: cfg.DeliveryWorkers})
-		workers.Go(func() { dp.Run(ctx) })
-		logger.Info("delivery workers started", "workers", cfg.DeliveryWorkers)
-	}
 	defer workers.Wait()
+	if cfg.RunWorkers {
+		if cfg.DeliveryWorkers > 0 {
+			dp := delivery.NewPool(deliveries, connections, sealer, client, logger, delivery.Options{Workers: cfg.DeliveryWorkers})
+			workers.Go(func() { dp.Run(ctx) })
+		}
+		workers.Go(func() { poll.Run(ctx) })
+		logger.Info("background workers started", "delivery_workers", cfg.DeliveryWorkers, "poller", true)
+	}
 
 	srv := &http.Server{
 		Addr: cfg.HTTPAddr,
@@ -149,8 +156,9 @@ func serve(ctx context.Context, logger *slog.Logger) error {
 			projects,
 			connection.NewHandler(connections, sealer, projects.RequireKey),
 			routing.NewHandler(routing.NewStore(pool), connections, projects.RequireKey),
-			ingest.NewHandler(ingest.New(pool), connections, sealer, projects.RequireKey),
+			ingest.NewHandler(ingester, connections, sealer, projects.RequireKey),
 			delivery.NewHandler(deliveries, projects.RequireKey),
+			poller.NewHandler(poll, projects.RequireKey),
 		),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
