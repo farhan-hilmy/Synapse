@@ -1,1 +1,5 @@
 internal-notes/
+.env
+/synapse
+/synapse.exe
+coverage.out

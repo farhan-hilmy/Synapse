@@ -1,0 +1,101 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func env(m map[string]string) func(string) string {
+	return func(k string) string { return m[k] }
+}
+
+func validEnv() map[string]string {
+	return map[string]string{
+		"SYNAPSE_DATABASE_URL":  "postgres://synapse:synapse@localhost:5432/synapse",
+		"SYNAPSE_S3_ENDPOINT":   "localhost:9000",
+		"SYNAPSE_S3_ACCESS_KEY": "minio",
+		"SYNAPSE_S3_SECRET_KEY": "minio-secret",
+	}
+}
+
+func TestLoadDefaults(t *testing.T) {
+	cfg, err := Load(env(validEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.HTTPAddr != ":8080" || cfg.S3.Bucket != "synapse-artifacts" || cfg.S3.UseSSL {
+		t.Fatalf("unexpected defaults: %+v", cfg)
+	}
+}
+
+func TestLoadOverrides(t *testing.T) {
+	m := validEnv()
+	m["SYNAPSE_HTTP_ADDR"] = ":9999"
+	m["SYNAPSE_S3_BUCKET"] = "b"
+	m["SYNAPSE_S3_USE_SSL"] = "true"
+	cfg, err := Load(env(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.HTTPAddr != ":9999" || cfg.S3.Bucket != "b" || !cfg.S3.UseSSL {
+		t.Fatalf("overrides not applied: %+v", cfg)
+	}
+}
+
+func TestLoadReportsEveryProblem(t *testing.T) {
+	_, err := Load(env(map[string]string{"SYNAPSE_S3_USE_SSL": "maybe"}))
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	for _, want := range []string{
+		"SYNAPSE_DATABASE_URL is required",
+		"SYNAPSE_S3_ENDPOINT is required",
+		"SYNAPSE_S3_ACCESS_KEY is required",
+		"SYNAPSE_S3_SECRET_KEY is required",
+		"SYNAPSE_S3_USE_SSL must be true or false",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
+		}
+	}
+}
+
+func TestLoadRejectsBadValues(t *testing.T) {
+	cases := map[string]string{
+		"SYNAPSE_DATABASE_URL": "mysql://x",
+		"SYNAPSE_S3_ENDPOINT":  "http://localhost:9000",
+	}
+	for key, val := range cases {
+		m := validEnv()
+		m[key] = val
+		if _, err := Load(env(m)); err == nil || !strings.Contains(err.Error(), key) {
+			t.Errorf("%s=%q: expected an error naming it, got %v", key, val, err)
+		}
+	}
+}
+
+func TestLoadDotEnv(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".env")
+	content := "# comment\nSYNAPSE_TEST_A=from-file\nSYNAPSE_TEST_B=\"quoted\"\nnot a pair\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SYNAPSE_TEST_A", "from-env") // already set: must win
+	os.Unsetenv("SYNAPSE_TEST_B")
+	t.Cleanup(func() { os.Unsetenv("SYNAPSE_TEST_B") })
+
+	if err := LoadDotEnv(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := os.Getenv("SYNAPSE_TEST_A"); got != "from-env" {
+		t.Errorf("SYNAPSE_TEST_A = %q, want the environment value", got)
+	}
+	if got := os.Getenv("SYNAPSE_TEST_B"); got != "quoted" {
+		t.Errorf("SYNAPSE_TEST_B = %q, want quotes stripped", got)
+	}
+	if err := LoadDotEnv(filepath.Join(t.TempDir(), "missing")); err != nil {
+		t.Errorf("missing file should be ignored, got %v", err)
+	}
+}

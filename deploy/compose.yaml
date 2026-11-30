@@ -1,0 +1,39 @@
+# Local dependencies for Synapse: Postgres and RustFS (S3-compatible).
+#   podman compose -f deploy/compose.yaml up -d
+# Host ports are offset (55432, 59000/59001) to avoid clashing with local installs.
+services:
+  postgres:
+    image: docker.io/library/postgres:16-alpine
+    environment:
+      POSTGRES_USER: synapse
+      POSTGRES_PASSWORD: synapse
+      POSTGRES_DB: synapse
+    ports:
+      - "55432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U synapse -d synapse"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # S3-compatible artifact storage. RustFS speaks the same S3 API as MinIO,
+  # so pointing SYNAPSE_S3_* at a MinIO server works too.
+  rustfs:
+    image: docker.io/rustfs/rustfs:v1.0.0-rc.5
+    environment:
+      RUSTFS_ACCESS_KEY: synapse
+      RUSTFS_SECRET_KEY: synapse-secret
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+    ports:
+      - "59000:9000"   # S3 API
+      - "59001:9001"   # web console
+    volumes:
+      - rustfs-data:/data
+
+volumes:
+  postgres-data:
+  rustfs-data:
