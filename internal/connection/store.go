@@ -48,6 +48,17 @@ func (s *Store) Get(ctx context.Context, projectID, id uuid.UUID) (Connection, e
 	return c, err
 }
 
+// GetUnscoped finds a connection by id alone. Only for endpoints that are
+// authenticated by the connection itself (webhooks), never by a project key.
+func (s *Store) GetUnscoped(ctx context.Context, id uuid.UUID) (Connection, error) {
+	rows, _ := s.pool.Query(ctx, `SELECT `+columns+` FROM core.connections WHERE id = $1`, id)
+	c, err := pgx.CollectExactlyOneRow(rows, scan)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Connection{}, ErrNotFound
+	}
+	return c, err
+}
+
 // List returns up to limit+1 connections of the project, newest first, after the cursor.
 func (s *Store) List(ctx context.Context, projectID uuid.UUID, limit int, after *httpx.Cursor) ([]Connection, error) {
 	q := `SELECT ` + columns + ` FROM core.connections WHERE project_id = $1`

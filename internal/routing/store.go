@@ -90,6 +90,13 @@ func (s *Store) Update(ctx context.Context, r Route) (Route, error) {
 	return out, err
 }
 
+// Enabled returns the project's enabled routes. q may be a transaction, so
+// ingest sees the routes and writes deliveries consistently.
+func Enabled(ctx context.Context, q db.Querier, projectID uuid.UUID) ([]Route, error) {
+	rows, _ := q.Query(ctx, `SELECT `+columns+` FROM core.routes WHERE project_id = $1 AND enabled ORDER BY created_at, id`, projectID)
+	return pgx.CollectRows(rows, scan)
+}
+
 func (s *Store) Delete(ctx context.Context, projectID, id uuid.UUID) error {
 	tag, err := s.pool.Exec(ctx, `DELETE FROM core.routes WHERE project_id = $1 AND id = $2`, projectID, id)
 	if err != nil {

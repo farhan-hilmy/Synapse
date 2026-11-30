@@ -149,7 +149,7 @@ CREATE TABLE msg.events (
   completed_at         timestamptz,            -- when the last delivery reached a terminal state
   UNIQUE (project_id, idempotency_key)
 );
-CREATE INDEX events_project_time ON msg.events (project_id, received_at DESC);
+CREATE INDEX events_project_time ON msg.events (project_id, received_at DESC, id DESC);
 CREATE INDEX events_project_type ON msg.events (project_id, type, received_at DESC);
 CREATE INDEX events_project_status ON msg.events (project_id, status, received_at DESC);
 
@@ -157,8 +157,11 @@ CREATE TABLE msg.deliveries (
   id                        uuid PRIMARY KEY,
   project_id                uuid NOT NULL,
   event_id                  uuid NOT NULL REFERENCES msg.events(id) ON DELETE CASCADE,
-  route_id                  uuid NOT NULL REFERENCES core.routes(id) ON DELETE CASCADE,
-  destination_connection_id uuid NOT NULL REFERENCES core.connections(id),
+  -- History outlives configuration: deleting a route or destination clears the
+  -- reference, and route_name keeps the name the route had when the event arrived.
+  route_id                  uuid REFERENCES core.routes(id) ON DELETE SET NULL,
+  route_name                text NOT NULL,
+  destination_connection_id uuid REFERENCES core.connections(id) ON DELETE SET NULL,
   status                    text NOT NULL CHECK (status IN ('pending','in_progress','succeeded','dead')),
   attempts                  int NOT NULL DEFAULT 0,
   max_attempts              int NOT NULL,
@@ -405,7 +408,15 @@ Idempotency-Key: run-42        (optional; recommended)
 - `202 {"event_id": "…", "status": "pending" | "no_route", "duplicate": false}` for a new event.
 - `200 {"event_id": "<existing>", "status": "<current>", "duplicate": true}` when the idempotency key was already used.
 
-**`POST /v1/hooks/{connection_id}`** (no project key; authenticated by the connection's secret). The response matches `POST /v1/events`. A bad signature or token returns `401`. A disabled connection returns `404`.
+**`POST /v1/hooks/{connection_id}`** (no project key; authenticated by the connection's secret). The response matches `POST /v1/events`.
+- Authentication:
+  - `hmac_sha256`: the signature header holds `hex(hmac_sha256(key, raw body))`, optionally prefixed with `sha256=`.
+  - `token`: `Authorization: Bearer <key>`.
+  - A bad signature or token returns `401`.
+- The whole body is the payload and must be a JSON object of at most 1 MiB.
+- The event type comes from `event_type`, or from the body at `event_type_path`. A missing or invalid value returns `422` naming the field, e.g. `body.type`.
+- The idempotency key comes from the body at `idempotency_path`, then the `Idempotency-Key` header, then the body's SHA-256. It is prefixed with the connection id, so two sources can't collide.
+- An unknown or disabled connection, or one that isn't `webhook_in`, returns `404`.
 
 ### 8.4 Monitoring
 **`GET /v1/events`** `?type=&status=&source_connection_id=&from=&to=&limit=&cursor=` → summaries, without the payload.

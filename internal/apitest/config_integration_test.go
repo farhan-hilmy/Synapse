@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"synapse/internal/connection"
+	"synapse/internal/ingest"
 	"synapse/internal/platform/dbtest"
 	"synapse/internal/platform/secrets"
 	"synapse/internal/project"
@@ -44,6 +45,7 @@ func newAPI(t *testing.T) *api {
 		projects,
 		connection.NewHandler(conns, sealer, projects.RequireKey),
 		routing.NewHandler(routing.NewStore(pool), conns, projects.RequireKey),
+		ingest.NewHandler(ingest.New(pool), conns, sealer, projects.RequireKey),
 	)
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
@@ -66,8 +68,17 @@ func (r resp) errField() string {
 
 func (a *api) do(method, path, token, body string) resp {
 	a.t.Helper()
+	h := http.Header{}
+	if token != "" {
+		h.Set("Authorization", "Bearer "+token)
+	}
+	return a.doHeaders(method, path, h, body)
+}
+
+func (a *api) doHeaders(method, path string, headers http.Header, body string) resp {
+	a.t.Helper()
 	req, _ := http.NewRequest(method, a.srv.URL+path, strings.NewReader(body))
-	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header = headers
 	res, err := a.srv.Client().Do(req)
 	if err != nil {
 		a.t.Fatal(err)
