@@ -13,7 +13,7 @@ Early MVP. What works today:
 - `synapse serve`: HTTP server with `GET /healthz` (liveness) and `GET /readyz` (checks Postgres and object storage).
 - `synapse migrate`: applies the embedded SQL migrations. `serve` also applies them on start.
 - Admin API (`/v1/admin/projects`, API keys) with the admin token, and `GET /v1/project` with a project API key.
-- Connections and routes (`/v1/connections`, `/v1/routes`), event ingest (`POST /v1/events`, `POST /v1/hooks/{id}`), delivery workers with retries (`POST /v1/deliveries/{id}/retry`), and polling of `poll_http` connections (`POST /v1/connections/{id}/poll` to poll now).
+- Connections and routes (`/v1/connections`, `/v1/routes`), event ingest (`POST /v1/events`, `POST /v1/hooks/{id}`), delivery workers with retries (`POST /v1/deliveries/{id}/retry`), polling of `poll_http` connections (`POST /v1/connections/{id}/poll` to poll now), and monitoring (`GET /v1/events`, `GET /v1/events/{id}`, `GET /v1/connections/{id}/health`, `GET /v1/reports/summary`).
 
 ```sh
 curl -H "Authorization: Bearer $SYNAPSE_ADMIN_TOKEN" -X POST localhost:8080/v1/admin/projects -d '{"slug":"entropy","name":"Entropy"}'

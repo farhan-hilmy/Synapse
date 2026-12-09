@@ -19,6 +19,7 @@ import (
 	"synapse/internal/connection"
 	"synapse/internal/delivery"
 	"synapse/internal/ingest"
+	"synapse/internal/monitor"
 	"synapse/internal/platform/dbtest"
 	"synapse/internal/platform/outbound"
 	"synapse/internal/platform/secrets"
@@ -55,6 +56,7 @@ func newAPI(t *testing.T) *api {
 		ingest.NewHandler(ing, conns, sealer, projects.RequireKey),
 		delivery.NewHandler(delivery.NewRepo(pool), projects.RequireKey),
 		poller.NewHandler(poll, projects.RequireKey),
+		monitor.NewHandler(monitor.NewStore(pool), projects.RequireKey),
 	)
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)

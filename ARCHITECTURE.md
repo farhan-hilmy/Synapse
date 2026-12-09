@@ -439,11 +439,13 @@ Idempotency-Key: run-42        (optional; recommended)
   "idempotency_key": "0193…:run_7f3a", "received_at": "…", "completed_at": "…",
   "payload": { "id": "run_7f3a", "experiment": "redis-down", "verdict": "failed", "reason": "…" },
   "deliveries": [{
-    "id": "0193…", "route": "failed-runs", "destination": "ops-webhook",
-    "status": "dead", "attempts": 5, "max_attempts": 5, "last_error": "HTTP 503: service unavailable",
+    "id": "0193…", "route_id": "0193…", "route": "failed-runs",
+    "destination_connection_id": "0193…", "destination": "ops-webhook",
+    "status": "dead", "attempts": 5, "max_attempts": 5, "next_attempt_at": null,
+    "last_error": "HTTP 503 Service Unavailable", "created_at": "…", "completed_at": "…",
     "attempt_history": [
       { "attempt": 1, "started_at": "…", "duration_ms": 41, "http_status": 503,
-        "outcome": "retryable_error", "error": "HTTP 503: service unavailable", "response_excerpt": "…" }
+        "outcome": "retryable_error", "error": "HTTP 503 Service Unavailable", "response_excerpt": "…" }
     ]
   }]
 }
@@ -461,11 +463,16 @@ Idempotency-Key: run-42        (optional; recommended)
   "deliveries": null
 }
 ```
-For `http_out` connections, `deliveries` is `{succeeded, retried, dead, p50_ms, p95_ms}` and `polls` is `null`.
+What's filled in depends on the kind:
+- `poll_http`: `polls` `{total, failed, items_new, p50_ms, p95_ms}`, plus `events` `{received, last_received_at}`.
+- `webhook_in`: only `events`. A webhook is `healthy` when events arrived in the window, otherwise `unknown`.
+- `http_out`: `deliveries` `{succeeded, retried, dead, p50_ms, p95_ms}`, where `succeeded` and `retried` count attempts and `dead` counts deliveries that ended dead in the window.
+
+`route` and `destination` in the timeline are names; `route_id` and `destination_connection_id` become `null` once the route or connection is deleted, and `route` keeps the name it had.
 
 Status rules:
-- `down`: the last 3 polls or attempts failed.
-- `degraded`: at least one failure in the window.
+- `down`: the last 3 polls or attempts failed, whenever they happened.
+- `degraded`: at least one failure in the window. A poll with item errors counts as failed.
 - `healthy`: activity in the window with no failures.
 - `unknown`: no activity.
 
@@ -477,9 +484,15 @@ Status rules:
                   "by_type": { "entropy.run.finished": 31 } },
   "deliveries": { "succeeded": 4, "dead": 1, "retries": 6, "success_rate": 0.8 },
   "latency_ms": { "p50": 230, "p95": 81000 },     // received_at → completed_at, completed events only
-  "top_errors": [{ "error": "HTTP 503: service unavailable", "count": 5 }]
+  "top_errors": [{ "error": "HTTP 503 Service Unavailable", "count": 5 }]
 }
 ```
+- `events` counts events received in the range.
+- `deliveries.succeeded` and `deliveries.dead` count deliveries that finished in the range, and `success_rate` is `succeeded / (succeeded + dead)` (`null` when both are 0).
+- `retries` counts failed attempts in the range that were followed by another attempt.
+- `latency_ms` leaves out `no_route` events, which complete instantly.
+- `top_errors` lists the 5 most common delivery errors.
+- The range is at most 90 days.
 
 ### 8.5 Export and artifacts
 **`POST /v1/exports`**

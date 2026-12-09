@@ -22,6 +22,7 @@ import (
 	"synapse/internal/connection"
 	"synapse/internal/delivery"
 	"synapse/internal/ingest"
+	"synapse/internal/monitor"
 	"synapse/internal/platform/config"
 	"synapse/internal/platform/db"
 	"synapse/internal/platform/objstore"
@@ -159,6 +160,7 @@ func serve(ctx context.Context, logger *slog.Logger) error {
 			ingest.NewHandler(ingester, connections, sealer, projects.RequireKey),
 			delivery.NewHandler(deliveries, projects.RequireKey),
 			poller.NewHandler(poll, projects.RequireKey),
+			monitor.NewHandler(monitor.NewStore(pool), projects.RequireKey),
 		),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
