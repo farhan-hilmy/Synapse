@@ -21,6 +21,7 @@ import (
 	"synapse"
 	"synapse/internal/connection"
 	"synapse/internal/delivery"
+	"synapse/internal/export"
 	"synapse/internal/ingest"
 	"synapse/internal/monitor"
 	"synapse/internal/platform/config"
@@ -137,6 +138,7 @@ func serve(ctx context.Context, logger *slog.Logger) error {
 	ingester := ingest.New(pool)
 	client := outbound.NewClient(cfg.BlockPrivateURLs)
 	poll := poller.New(poller.NewRepo(pool), ingester, sealer, client, logger, poller.Options{})
+	exports := export.NewRepo(pool)
 
 	// Background work stops when ctx is cancelled; in-flight attempts and polls finish first.
 	var workers sync.WaitGroup
@@ -147,7 +149,9 @@ func serve(ctx context.Context, logger *slog.Logger) error {
 			workers.Go(func() { dp.Run(ctx) })
 		}
 		workers.Go(func() { poll.Run(ctx) })
-		logger.Info("background workers started", "delivery_workers", cfg.DeliveryWorkers, "poller", true)
+		ew := export.NewWorker(exports, store, logger, export.Options{})
+		workers.Go(func() { ew.Run(ctx) })
+		logger.Info("background workers started", "delivery_workers", cfg.DeliveryWorkers, "poller", true, "exports", true)
 	}
 
 	srv := &http.Server{
@@ -161,6 +165,7 @@ func serve(ctx context.Context, logger *slog.Logger) error {
 			delivery.NewHandler(deliveries, projects.RequireKey),
 			poller.NewHandler(poll, projects.RequireKey),
 			monitor.NewHandler(monitor.NewStore(pool), projects.RequireKey),
+			export.NewHandler(exports, store, 0, projects.RequireKey),
 		),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

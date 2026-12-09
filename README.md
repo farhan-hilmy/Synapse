@@ -13,7 +13,7 @@ Early MVP. What works today:
 - `synapse serve`: HTTP server with `GET /healthz` (liveness) and `GET /readyz` (checks Postgres and object storage).
 - `synapse migrate`: applies the embedded SQL migrations. `serve` also applies them on start.
 - Admin API (`/v1/admin/projects`, API keys) with the admin token, and `GET /v1/project` with a project API key.
-- Connections and routes (`/v1/connections`, `/v1/routes`), event ingest (`POST /v1/events`, `POST /v1/hooks/{id}`), delivery workers with retries (`POST /v1/deliveries/{id}/retry`), polling of `poll_http` connections (`POST /v1/connections/{id}/poll` to poll now), and monitoring (`GET /v1/events`, `GET /v1/events/{id}`, `GET /v1/connections/{id}/health`, `GET /v1/reports/summary`).
+- Connections and routes (`/v1/connections`, `/v1/routes`), event ingest (`POST /v1/events`, `POST /v1/hooks/{id}`), delivery workers with retries (`POST /v1/deliveries/{id}/retry`), polling of `poll_http` connections (`POST /v1/connections/{id}/poll` to poll now), monitoring (`GET /v1/events`, `GET /v1/events/{id}`, `GET /v1/connections/{id}/health`, `GET /v1/reports/summary`), and CSV/JSON exports stored in object storage (`/v1/exports`, with presigned or streamed downloads).
 
 ```sh
 curl -H "Authorization: Bearer $SYNAPSE_ADMIN_TOKEN" -X POST localhost:8080/v1/admin/projects -d '{"slug":"entropy","name":"Entropy"}'
@@ -61,7 +61,10 @@ Synapse refuses to start when a required variable is missing or invalid, and lis
 ```sh
 go test ./...                                 # unit tests
 SYNAPSE_TEST_DATABASE_URL='postgres://synapse:synapse@localhost:55432/synapse?sslmode=disable' \
-  go test -tags integration ./...             # also runs tests against the compose Postgres
+SYNAPSE_TEST_S3_ENDPOINT=localhost:59000 SYNAPSE_TEST_S3_ACCESS_KEY=synapse SYNAPSE_TEST_S3_SECRET_KEY=synapse-secret \
+  go test -tags integration ./...             # also runs tests against the compose Postgres and RustFS
 ```
+
+Integration tests that need object storage skip themselves when `SYNAPSE_TEST_S3_ENDPOINT` is not set.
 
 `make test` and `make test-integration` do the same where `make` is available.

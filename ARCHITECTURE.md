@@ -505,7 +505,12 @@ Status rules:
 
 The query is limited to 100 000 rows; a larger result is refused with `422`.
 - **CSV** columns are `event_id, type, status, received_at`, followed by `fields`. When `fields` is empty, a `payload` column holds the JSON.
-- **JSON** is a JSON Lines file of full events.
+- **JSON** is a JSON Lines file (`.jsonl`, `application/x-ndjson`) of full events. It takes no `fields`.
+- `fields` are dotted paths into `{id, type, status, received_at, payload}`, at most 50. A missing value is an empty cell, and objects and arrays are written as JSON.
+- A cell that starts with `=`, `+`, `-`, `@` or a control character is prefixed with `'`, so spreadsheet apps don't run it as a formula. Plain numbers such as `-5` are left alone.
+- Events are written oldest first.
+- A build that fails on storage or the database is retried twice, 30 s apart. After the third failure the export is `failed`, with an `error` such as `object storage unavailable: … (after 3 attempts)`.
+- **`GET /v1/exports`** lists the project's exports, newest first.
 
 **`GET /v1/exports/{id}`**
 ```json
@@ -520,6 +525,7 @@ When it succeeds, `artifact` is `{id, size_bytes, sha256, content_type}`.
 - `?mode=url`: `200 {"url": "…", "expires_at": "…"}`.
 - `?mode=stream`: streams the file through Synapse, for clients that can't reach object storage.
 - `409` if the export hasn't succeeded.
+- Presigned URLs use the host in `SYNAPSE_S3_ENDPOINT`, so clients must be able to reach it. Otherwise, use `?mode=stream`.
 
 ### 8.6 Service
 - `GET /healthz`: is the process alive.
