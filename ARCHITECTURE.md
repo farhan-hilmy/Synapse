@@ -579,6 +579,17 @@ Entropy exposes `GET /api/runs` (the latest runs, newest first) and `GET /api/ru
 3. Create an `http_out` connection `ops-webhook`, pointing at `examples/entropy/receiver`. This tiny Go receiver logs what it receives and can be told to fail (`?fail=503`) to show retries.
 4. Create a route `failed-runs`: source `entropy-runs`, type `entropy.run.finished`, filter `payload.verdict in [failed, inconclusive]`, destination `ops-webhook`.
 
+**Validation.** `examples/entropy/` also holds an Entropy config with two Redis-outage experiments, a `probe` service for Entropy to break, and an end-to-end test (build tag `e2e`) that runs against a real Entropy. In that test:
+- A passing run is ingested with no route.
+- A failing run is delivered with a signed envelope.
+- With a failing receiver, the delivery retries until dead with every attempt recorded, then succeeds after a manual retry.
+- The runs are exported to CSV and downloaded.
+- Another project can't see any of it.
+- Stopping Entropy turns the poll connection `down` with a "connection refused" `last_error`.
+- Stopping the object storage fails an export with `object storage unavailable: … (after 3 attempts)`.
+
+`examples/entropy/README.md` explains how to run it.
+
 ## 13. Out of scope for the MVP
 
 Payload transformation or a mapping DSL; OR and regex filters; RabbitMQ or Kafka backends; email and Teams notifications as built-in destinations; scheduled or recurring exports; retention and purge jobs; RBAC and users (there is only an admin token plus project keys); editing configuration from the dashboard; multiple regions; OpenTelemetry export; rate limiting per project.

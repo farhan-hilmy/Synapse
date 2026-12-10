@@ -1,0 +1,50 @@
+# Entropy config for the Synapse demo: one Redis, one probe service, and two
+# experiments, one that passes and one that fails on purpose.
+#   podman compose -f <Entropy repo>/examples/compose.yaml up -d redis   # Redis on 16379
+#   go run ./examples/entropy/probe
+#   entropy up -config examples/entropy/entropy.yaml -db <somewhere>/entropy.db
+
+environment:
+  name: synapse-demo
+
+dependencies:
+  - name: redis
+    kind: redis
+    address: auto:6379        # the probe connects here, through Entropy's proxy
+    upstream: auto:16379      # the real Redis
+
+services:
+  - name: probe
+    baseUrl: http://127.0.0.1:18090
+    healthCheck: /health
+    uses: [redis]
+
+experiments:
+  - name: redis-outage-fails-fast
+    description: Redis down for 10 s. probe should answer 503 quickly while it's down and recover by itself.
+    maxDurationSec: 90
+    faults:
+      - { dependency: redis, type: outage, durationSec: 10 }
+    triggers:
+      - { name: ping-before, phase: baseline, service: probe, request: { method: GET, path: /ping } }
+      - { name: ping-during, phase: during, service: probe, request: { method: GET, path: /ping }, repeat: 3, everySec: 2 }
+      - { name: ping-after, phase: after, service: probe, request: { method: GET, path: /ping }, repeat: 5, everySec: 2 }
+    recoveryWindowSec: 15
+    assertions:
+      - { type: response, trigger: ping-before, expect: { status: 200 } }
+      - { type: count, trigger: ping-during, expect: { status: 503 }, atLeast: 2 }
+      - { type: eventual, trigger: ping-after, expect: { status: 200, bodyContains: PONG }, withinSec: 10 }
+      - { type: recovery, withinSec: 10 }
+
+  - name: redis-outage-expects-uptime
+    description: Fails on purpose. Expects probe to keep answering 200 while Redis is down, which it can't.
+    maxDurationSec: 90
+    faults:
+      - { dependency: redis, type: outage, durationSec: 10 }
+    triggers:
+      - { name: ping-before, phase: baseline, service: probe, request: { method: GET, path: /ping } }
+      - { name: ping-during, phase: during, service: probe, request: { method: GET, path: /ping }, repeat: 3, everySec: 2 }
+    recoveryWindowSec: 15
+    assertions:
+      - { type: response, trigger: ping-before, expect: { status: 200 } }
+      - { type: response, trigger: ping-during, expect: { status: 200 } }
