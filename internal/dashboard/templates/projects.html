@@ -1,0 +1,23 @@
+{{define "content"}}
+<h1>Projects</h1>
+<p class="sub">Event counts are for the last 24 hours.</p>
+<div class="panel">
+{{if .Projects}}
+<table>
+  <thead><tr><th>Project</th><th class="hide-sm">Slug</th><th class="num">Events</th><th class="num">Delivered</th><th class="num">Failed</th><th class="num hide-sm">No route</th></tr></thead>
+  <tbody>
+  {{range .Projects}}
+  <tr>
+    <td><a href="/ui/projects/{{.ID}}">{{.Name}}</a></td>
+    <td class="mono hide-sm">{{.Slug}}</td>
+    <td class="num">{{.Total}}</td>
+    <td class="num">{{.Delivered}}</td>
+    <td class="num">{{if .Failed}}<span class="s-failed">{{.Failed}}</span>{{else}}0{{end}}</td>
+    <td class="num hide-sm">{{.NoRoute}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}<p class="empty">No projects yet. Create one with <span class="mono">POST /v1/admin/projects</span>.</p>{{end}}
+</div>
+{{end}}

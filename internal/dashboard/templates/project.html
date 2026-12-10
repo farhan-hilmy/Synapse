@@ -1,0 +1,91 @@
+{{define "content"}}
+<div class="crumbs"><a href="/ui/projects">Projects</a> /</div>
+<h1>{{.Project.Name}}</h1>
+<p class="sub mono">{{.Project.Slug}}</p>
+
+<h2>Last 24 hours</h2>
+<div class="stats">
+  <div class="panel stat"><div class="label">Events</div><div class="value">{{.Summary.Events.Total}}</div></div>
+  <div class="panel stat"><div class="label">Delivered</div><div class="value s-delivered">{{index .Summary.Events.ByStatus "delivered"}}</div></div>
+  <div class="panel stat"><div class="label">Failed</div><div class="value s-failed">{{index .Summary.Events.ByStatus "failed"}}</div></div>
+  <div class="panel stat"><div class="label">Delivery success</div><div class="value">{{percent .Summary.Deliveries.SuccessRate}}</div></div>
+  <div class="panel stat"><div class="label">Retries</div><div class="value">{{.Summary.Deliveries.Retries}}</div></div>
+  <div class="panel stat"><div class="label">Latency p95</div><div class="value">{{ms .Summary.LatencyMS.P95}}</div></div>
+</div>
+{{if .Summary.TopErrors}}
+<div class="panel mt">
+<table>
+  <thead><tr><th>Top delivery errors</th><th class="num">Count</th></tr></thead>
+  <tbody>{{range .Summary.TopErrors}}<tr><td class="mono error">{{.Error}}</td><td class="num">{{.Count}}</td></tr>{{end}}</tbody>
+</table>
+</div>
+{{end}}
+
+<h2>Connections</h2>
+{{if .Connections}}
+<div class="cards">
+{{range .Connections}}
+  <div class="panel card">
+    <div class="name">{{.Name}} <span class="badge s-{{.Health.Status}}">{{.Health.Status}}</span></div>
+    <div class="meta mono">{{.Kind}}{{if not .Enabled}} · disabled{{end}}</div>
+    {{with .Health.Polls}}<div class="meta">{{.Total}} polls in 1h · {{.Failed}} failed · {{.ItemsNew}} new · p95 {{ms .P95MS}}</div>{{end}}
+    {{with .Health.Deliveries}}<div class="meta">{{.Succeeded}} delivered · {{.Retried}} retried · {{.Dead}} dead · p95 {{ms .P95MS}}</div>{{end}}
+    {{if and (not .Health.Polls) .Health.Events}}<div class="meta">{{.Health.Events.Received}} events in 1h</div>{{end}}
+    {{with .Health.LastError}}<div class="meta error" title="{{.Message}}">{{truncate .Message 120}}</div>{{end}}
+  </div>
+{{end}}
+</div>
+{{else}}<div class="panel empty">No connections.</div>{{end}}
+
+<h2>Events</h2>
+<form class="filters" method="get" action="/ui/projects/{{.Project.ID}}">
+  <label class="vh" for="f-type">Event type</label>
+  <input id="f-type" name="type" placeholder="Event type" value="{{.Filter.Type}}">
+  <label class="vh" for="f-status">Status</label>
+  <select id="f-status" name="status">
+    <option value="">Any status</option>
+    {{range .Statuses}}<option value="{{.}}"{{if eq . $.Filter.Status}} selected{{end}}>{{.}}</option>{{end}}
+  </select>
+  <button type="submit">Filter</button>
+  {{if or .Filter.Type .Filter.Status}}<a class="clear" href="/ui/projects/{{.Project.ID}}">Clear</a>{{end}}
+</form>
+{{if .FilterError}}<p class="error">{{.FilterError}}</p>{{end}}
+<div class="panel">
+{{if .Events}}
+<table>
+  <thead><tr><th>Received</th><th>Type</th><th>Status</th><th class="hide-sm">Event</th></tr></thead>
+  <tbody>
+  {{range .Events}}
+  <tr>
+    <td>{{when .ReceivedAt}}</td>
+    <td class="mono">{{.Type}}</td>
+    <td><span class="badge s-{{.Status}}">{{.Status}}</span></td>
+    <td class="mono hide-sm"><a href="/ui/projects/{{$.Project.ID}}/events/{{.ID}}">{{.ID}}</a></td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}<p class="empty">No events match.</p>{{end}}
+</div>
+{{if .NextURL}}<div class="pager"><a href="{{.NextURL}}">Older events →</a></div>{{end}}
+
+<h2>Exports</h2>
+<div class="panel">
+{{if .Exports}}
+<table>
+  <thead><tr><th>Requested</th><th>Format</th><th>Status</th><th class="num">Rows</th><th>File</th></tr></thead>
+  <tbody>
+  {{range .Exports}}
+  <tr>
+    <td>{{when .RequestedAt}}</td>
+    <td class="mono">{{.Format}}</td>
+    <td><span class="badge s-{{.Status}}">{{.Status}}</span>{{with .Error}}<div class="error mono">{{truncate . 160}}</div>{{end}}</td>
+    <td class="num">{{with .RowCount}}{{.}}{{else}}–{{end}}</td>
+    <td>{{if .Artifact}}<a href="/ui/projects/{{$.Project.ID}}/exports/{{.ID}}/download">Download</a> <span class="sub">({{bytes .Artifact.SizeBytes}})</span>{{else}}–{{end}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}<p class="empty">No exports. Request one with <span class="mono">POST /v1/exports</span>.</p>{{end}}
+</div>
+{{end}}

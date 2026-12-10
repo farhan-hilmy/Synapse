@@ -533,11 +533,18 @@ When it succeeds, `artifact` is `{id, size_bytes, sha256, content_type}`.
 
 ## 9. Dashboard
 
-The dashboard is at `/ui`. You log in with the admin token, which is then kept in an HttpOnly cookie. It is read-only and has three pages:
+The dashboard is at `/ui`. It is read-only and has three pages:
 
 1. **Projects**: a list with 24-hour event counts.
-2. **Project overview**: the summary report, connection health cards, and events with a type and status filter.
-3. **Event detail**: the timeline from §8.4, plus the exports list with download links.
+2. **Project overview**: the summary report, connection health cards, events with a type and status filter (50 per page), and the latest exports with download links.
+3. **Event detail**: the timeline from §8.4 and the payload.
+
+How it works:
+- **Sign-in:** you sign in with the admin token. The session is an HttpOnly, `SameSite=Strict` cookie that lasts 12 hours, signed with a key derived from the admin token. Nothing is stored on the server, and changing the token signs everyone out.
+- **Rendering:** pages are server-rendered with `html/template`, which escapes all payload text, and embedded in the binary. There is no JavaScript.
+- **Security headers:** a strict Content-Security-Policy (only the dashboard's own stylesheet), `X-Frame-Options: DENY` and `no-store` caching.
+- **Downloads** are streamed through Synapse, so the browser never needs to reach the object storage.
+- **Data:** the pages read from the same services as the API and have no SQL of their own. The projects page lists up to 200 projects and runs one summary query for each, which is fine at MVP scale.
 
 ## 10. Security
 

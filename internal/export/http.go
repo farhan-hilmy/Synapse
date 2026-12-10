@@ -92,7 +92,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) error {
 	if err := httpx.CursorUUID(page.Cursor); err != nil {
 		return err
 	}
-	rows, err := h.repo.list(r.Context(), projectID(r), page.Limit, page.Cursor)
+	rows, err := h.repo.List(r.Context(), projectID(r), page.Limit, page.Cursor)
 	if err != nil {
 		return err
 	}
@@ -107,7 +107,7 @@ func (h *Handler) load(r *http.Request) (Export, error) {
 	if err != nil {
 		return Export{}, err
 	}
-	e, err := h.repo.get(r.Context(), projectID(r), id)
+	e, err := h.repo.Get(r.Context(), projectID(r), id)
 	if errors.Is(err, ErrNotFound) {
 		return Export{}, httpx.NotFound("export")
 	}

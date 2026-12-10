@@ -1,0 +1,53 @@
+{{define "content"}}
+<div class="crumbs"><a href="/ui/projects">Projects</a> / <a href="/ui/projects/{{.Project.ID}}">{{.Project.Name}}</a> /</div>
+<h1 class="mono">{{.Event.Type}} <span class="badge s-{{.Event.Status}}">{{.Event.Status}}</span></h1>
+<p class="sub mono">{{.Event.ID}}</p>
+
+<div class="panel">
+<table>
+  <tbody>
+    <tr><th>Received</th><td>{{when .Event.ReceivedAt}}</td></tr>
+    <tr><th>Completed</th><td>{{with .Event.CompletedAt}}{{when .}}{{else}}–{{end}}</td></tr>
+    <tr><th>Source</th><td>{{with .Event.Source}}{{.Name}} <span class="mono sub">({{.Kind}})</span>{{else}}API (<span class="mono">POST /v1/events</span>){{end}}</td></tr>
+    <tr><th>Idempotency key</th><td class="mono">{{.Event.IdempotencyKey}}</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2>Deliveries</h2>
+{{if .Event.Deliveries}}
+{{range .Event.Deliveries}}
+<div class="panel mb">
+  <table>
+    <tbody>
+      <tr><th>Route</th><td>{{.Route}}{{if not .RouteID}} <span class="sub">(deleted)</span>{{end}}</td>
+          <th>Destination</th><td>{{with .Destination}}{{.}}{{else}}<span class="sub">deleted</span>{{end}}</td></tr>
+      <tr><th>Status</th><td><span class="badge s-{{.Status}}">{{.Status}}</span> {{.Attempts}} / {{.MaxAttempts}} attempts</td>
+          <th>Next attempt</th><td>{{with .NextAttemptAt}}{{when .}}{{else}}–{{end}}</td></tr>
+      {{with .LastError}}<tr><th>Last error</th><td colspan="3" class="mono error">{{.}}</td></tr>{{end}}
+    </tbody>
+  </table>
+  {{if .AttemptHistory}}
+  <table class="attempts">
+    <thead><tr><th>#</th><th>Started</th><th class="num">ms</th><th>HTTP</th><th>Outcome</th><th>Error / response</th></tr></thead>
+    <tbody>
+    {{range .AttemptHistory}}
+    <tr>
+      <td>{{.Attempt}}</td>
+      <td>{{when .StartedAt}}</td>
+      <td class="num">{{.DurationMS}}</td>
+      <td>{{with .HTTPStatus}}{{.}}{{else}}–{{end}}</td>
+      <td><span class="s-{{.Outcome}}">{{.Outcome}}</span></td>
+      <td class="mono">{{with .Error}}<div class="error">{{.}}</div>{{end}}{{with .ResponseExcerpt}}<div class="sub">{{truncate . 300}}</div>{{end}}</td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{end}}
+</div>
+{{end}}
+{{else}}<div class="panel empty">No route matched this event, so nothing was delivered.</div>{{end}}
+
+<h2>Payload</h2>
+<div class="panel"><pre>{{prettyJSON .Event.Payload}}</pre></div>
+{{end}}

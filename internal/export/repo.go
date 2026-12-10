@@ -93,7 +93,7 @@ func scanExport(row pgx.CollectableRow) (Export, error) {
 	return e, json.Unmarshal(f, &e.Fields)
 }
 
-func (r *Repo) get(ctx context.Context, projectID, id uuid.UUID) (Export, error) {
+func (r *Repo) Get(ctx context.Context, projectID, id uuid.UUID) (Export, error) {
 	rows, _ := r.pool.Query(ctx, `SELECT `+exportColumns+`
 		FROM report.exports x LEFT JOIN report.artifacts a ON a.export_id = x.id
 		WHERE x.project_id = $1 AND x.id = $2`, projectID, id)
@@ -104,7 +104,7 @@ func (r *Repo) get(ctx context.Context, projectID, id uuid.UUID) (Export, error)
 	return e, err
 }
 
-func (r *Repo) list(ctx context.Context, projectID uuid.UUID, limit int, after *httpx.Cursor) ([]Export, error) {
+func (r *Repo) List(ctx context.Context, projectID uuid.UUID, limit int, after *httpx.Cursor) ([]Export, error) {
 	q := `SELECT ` + exportColumns + `
 		FROM report.exports x LEFT JOIN report.artifacts a ON a.export_id = x.id
 		WHERE x.project_id = $1`

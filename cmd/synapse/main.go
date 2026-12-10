@@ -20,6 +20,7 @@ import (
 
 	"synapse"
 	"synapse/internal/connection"
+	"synapse/internal/dashboard"
 	"synapse/internal/delivery"
 	"synapse/internal/export"
 	"synapse/internal/ingest"
@@ -154,6 +155,14 @@ func serve(ctx context.Context, logger *slog.Logger) error {
 		logger.Info("background workers started", "delivery_workers", cfg.DeliveryWorkers, "poller", true, "exports", true)
 	}
 
+	ui, err := dashboard.New(dashboard.Services{
+		Projects: project.NewStore(pool), Connections: connections, Monitor: monitor.NewStore(pool),
+		Exports: exports, Storage: store,
+	}, cfg.AdminToken)
+	if err != nil {
+		return err
+	}
+
 	srv := &http.Server{
 		Addr: cfg.HTTPAddr,
 		Handler: server.New(logger,
@@ -166,6 +175,7 @@ func serve(ctx context.Context, logger *slog.Logger) error {
 			poller.NewHandler(poll, projects.RequireKey),
 			monitor.NewHandler(monitor.NewStore(pool), projects.RequireKey),
 			export.NewHandler(exports, store, 0, projects.RequireKey),
+			ui,
 		),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
