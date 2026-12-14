@@ -34,6 +34,9 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.DeliveryWorkers != 4 || cfg.BlockPrivateURLs {
 		t.Fatalf("worker defaults: %+v", cfg)
 	}
+	if cfg.S3.PublicEndpoint != "" || cfg.S3.PublicUseSSL || cfg.S3.Region != "us-east-1" {
+		t.Fatalf("public endpoint defaults: %+v", cfg.S3)
+	}
 	if len(cfg.MasterKey) != 32 || len(cfg.AdminToken) != MinAdminTokenLen {
 		t.Fatalf("secrets not loaded: key %d bytes, token %d chars", len(cfg.MasterKey), len(cfg.AdminToken))
 	}
@@ -44,9 +47,15 @@ func TestLoadOverrides(t *testing.T) {
 	m["SYNAPSE_HTTP_ADDR"] = ":9999"
 	m["SYNAPSE_S3_BUCKET"] = "b"
 	m["SYNAPSE_S3_USE_SSL"] = "true"
+	m["SYNAPSE_S3_PUBLIC_ENDPOINT"] = "files.example.com"
+	m["SYNAPSE_S3_PUBLIC_USE_SSL"] = "true"
+	m["SYNAPSE_S3_REGION"] = "eu-west-1"
 	cfg, err := Load(env(m))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cfg.S3.PublicEndpoint != "files.example.com" || !cfg.S3.PublicUseSSL || cfg.S3.Region != "eu-west-1" {
+		t.Fatalf("public endpoint overrides not applied: %+v", cfg.S3)
 	}
 	if cfg.HTTPAddr != ":9999" || cfg.S3.Bucket != "b" || !cfg.S3.UseSSL {
 		t.Fatalf("overrides not applied: %+v", cfg)
@@ -75,11 +84,12 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 
 func TestLoadRejectsBadValues(t *testing.T) {
 	cases := map[string]string{
-		"SYNAPSE_DATABASE_URL":     "mysql://x",
-		"SYNAPSE_S3_ENDPOINT":      "http://localhost:9000",
-		"SYNAPSE_ADMIN_TOKEN":      "short",
-		"SYNAPSE_DELIVERY_WORKERS": "-1",
-		"SYNAPSE_MASTER_KEY":       base64.StdEncoding.EncodeToString(make([]byte, 16)),
+		"SYNAPSE_DATABASE_URL":       "mysql://x",
+		"SYNAPSE_S3_ENDPOINT":        "http://localhost:9000",
+		"SYNAPSE_ADMIN_TOKEN":        "short",
+		"SYNAPSE_DELIVERY_WORKERS":   "-1",
+		"SYNAPSE_S3_PUBLIC_ENDPOINT": "https://files.example.com",
+		"SYNAPSE_MASTER_KEY":         base64.StdEncoding.EncodeToString(make([]byte, 16)),
 	}
 	for key, val := range cases {
 		m := validEnv()

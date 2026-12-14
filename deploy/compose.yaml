@@ -9,6 +9,8 @@ services:
     environment:
       SYNAPSE_DATABASE_URL: postgres://synapse:synapse@postgres:5432/synapse?sslmode=disable
       SYNAPSE_S3_ENDPOINT: rustfs:9000
+      # Download links are signed for the port published on the host, so they work outside compose.
+      SYNAPSE_S3_PUBLIC_ENDPOINT: ${SYNAPSE_S3_PUBLIC_ENDPOINT:-localhost:59000}
       SYNAPSE_S3_ACCESS_KEY: synapse
       SYNAPSE_S3_SECRET_KEY: synapse-secret
       # Development defaults, matching .env.example. Set real values in the environment for anything else.
