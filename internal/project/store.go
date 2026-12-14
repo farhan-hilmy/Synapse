@@ -25,8 +25,8 @@ const touchEvery = time.Minute
 
 func (s *Store) CreateProject(ctx context.Context, p Project) (Project, error) {
 	err := s.pool.QueryRow(ctx,
-		`INSERT INTO core.projects (id, slug, name) VALUES ($1, $2, $3) RETURNING created_at`,
-		p.ID, p.Slug, p.Name).Scan(&p.CreatedAt)
+		`INSERT INTO core.projects (id, slug, name) VALUES ($1, $2, $3) RETURNING created_at, retention_days`,
+		p.ID, p.Slug, p.Name).Scan(&p.CreatedAt, &p.RetentionDays)
 	if db.IsUniqueViolation(err) {
 		return Project{}, ErrSlugTaken
 	}
@@ -34,7 +34,7 @@ func (s *Store) CreateProject(ctx context.Context, p Project) (Project, error) {
 }
 
 func (s *Store) GetProject(ctx context.Context, id uuid.UUID) (Project, error) {
-	rows, _ := s.pool.Query(ctx, `SELECT id, slug, name, created_at FROM core.projects WHERE id = $1`, id)
+	rows, _ := s.pool.Query(ctx, `SELECT id, slug, name, created_at, retention_days FROM core.projects WHERE id = $1`, id)
 	p, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[Project])
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Project{}, ErrNotFound
@@ -42,9 +42,21 @@ func (s *Store) GetProject(ctx context.Context, id uuid.UUID) (Project, error) {
 	return p, err
 }
 
+// UpdateProject saves the project's name and retention period.
+func (s *Store) UpdateProject(ctx context.Context, p Project) (Project, error) {
+	rows, _ := s.pool.Query(ctx,
+		`UPDATE core.projects SET name = $2, retention_days = $3 WHERE id = $1
+		 RETURNING id, slug, name, created_at, retention_days`, p.ID, p.Name, p.RetentionDays)
+	out, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[Project])
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Project{}, ErrNotFound
+	}
+	return out, err
+}
+
 // ListProjects returns up to limit+1 projects, newest first, after the cursor.
 func (s *Store) ListProjects(ctx context.Context, limit int, after *httpx.Cursor) ([]Project, error) {
-	q := `SELECT id, slug, name, created_at FROM core.projects`
+	q := `SELECT id, slug, name, created_at, retention_days FROM core.projects`
 	args := []any{limit + 1}
 	if after != nil {
 		q += ` WHERE (created_at, id) < ($2, $3)`

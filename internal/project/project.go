@@ -22,7 +22,14 @@ type Project struct {
 	Slug      string    `json:"slug"`
 	Name      string    `json:"name"`
 	CreatedAt time.Time `json:"created_at"`
+	// RetentionDays: finished events, logs and exports older than this are deleted.
+	RetentionDays int `json:"retention_days"`
 }
+
+const (
+	MinRetentionDays = 1
+	MaxRetentionDays = 365
+)
 
 // APIKey is a project credential. The token itself is never stored.
 type APIKey struct {

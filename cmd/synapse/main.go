@@ -32,6 +32,7 @@ import (
 	"synapse/internal/platform/secrets"
 	"synapse/internal/poller"
 	"synapse/internal/project"
+	"synapse/internal/retention"
 	"synapse/internal/routing"
 	"synapse/internal/server"
 )
@@ -152,7 +153,9 @@ func serve(ctx context.Context, logger *slog.Logger) error {
 		workers.Go(func() { poll.Run(ctx) })
 		ew := export.NewWorker(exports, store, logger, export.Options{})
 		workers.Go(func() { ew.Run(ctx) })
-		logger.Info("background workers started", "delivery_workers", cfg.DeliveryWorkers, "poller", true, "exports", true)
+		rj := retention.New(pool, store, logger, retention.Options{})
+		workers.Go(func() { rj.Run(ctx) })
+		logger.Info("background workers started", "delivery_workers", cfg.DeliveryWorkers, "poller", true, "exports", true, "retention", true)
 	}
 
 	ui, err := dashboard.New(dashboard.Services{
