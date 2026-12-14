@@ -1,0 +1,5 @@
+# Keep LF line endings in the working tree on every OS: gofmt and the
+# Linux CI expect LF, and core.autocrlf on Windows would otherwise turn them into CRLF.
+* text=auto eol=lf
+*.png binary
+*.ico binary
