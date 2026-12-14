@@ -301,6 +301,12 @@ A worker only records an attempt while it still holds the lease (`status = 'in_p
 
 A problem with one item (no id, a failed detail request, an invalid payload) doesn't stop the others. The run's `error` holds the first problem plus a count of the rest. A failed item wasn't ingested, so the next poll tries it again. Polling is idempotent and needs no cursor.
 
+**Busy lists.** If more items become ready between two polls than one list response holds, the extra ones would be missed. There are two defences:
+- **Pagination** (optional, §7.2): the poll follows the list page by page. It stops at the first page with no new ready items, because lists are expected newest first, or at `max_pages`.
+- **A warning:** the run records a `warning` (not an `error`) when items may have been missed. That's either every ready item being new while the list is exactly as long as on the last successful poll (without pagination), or reaching `max_pages` while the last page was still all new.
+
+Connection health shows the latest warning as `last_warning` and counts warned polls. A warning doesn't change the status, because the poll itself worked.
+
 The scheduler claims a due connection with a 5-minute lease (`poll_locked_until`) and sets the next `next_poll_at` at once, one interval after the poll *starts*. Different connections are polled in parallel. A new or re-enabled connection has no `next_poll_at`, so it's polled straight away.
 
 ## 7. Connection configuration
@@ -334,7 +340,13 @@ Secrets are sent once, are sealed with AES-256-GCM (key in `SYNAPSE_MASTER_KEY`)
     "detail_url": "http://127.0.0.1:7400/api/runs/{id}",   // optional
     "event_type": "entropy.run.finished",
     "interval_sec": 30,                    // 5..3600
-    "timeout_sec": 10
+    "timeout_sec": 10,
+    "pagination": {                        // optional; see "Busy lists" in §6
+      "type": "cursor",                    // cursor: next cursor at cursor_path, sent as param
+      "cursor_path": "next_cursor",        // page: param = start, start+1, … (start defaults to 1)
+      "param": "cursor",                   // default "cursor" or "page"
+      "max_pages": 10                      // 1..100
+    }
   },
   "secret": { "headers": { "Authorization": "Bearer …" } } // optional
 }

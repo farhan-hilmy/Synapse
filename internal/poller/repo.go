@@ -26,6 +26,8 @@ type Run struct {
 	ItemsReady   int       `json:"items_ready"`
 	ItemsNew     int       `json:"items_new"`
 	Error        *string   `json:"error"`
+	// Warning: the poll worked but may have missed items (a busy list). Not a failure.
+	Warning *string `json:"warning"`
 }
 
 var (
@@ -138,11 +140,28 @@ func (r *Repo) knownKeys(ctx context.Context, projectID uuid.UUID, keys []string
 	return out, nil
 }
 
+// previousItemsSeen returns how many items the connection's last successful
+// poll saw, or nil when there is none.
+func (r *Repo) previousItemsSeen(ctx context.Context, connectionID uuid.UUID) (*int, error) {
+	var n int
+	err := r.pool.QueryRow(ctx, `
+		SELECT items_seen FROM ops.poll_runs
+		WHERE connection_id = $1 AND error IS NULL
+		ORDER BY started_at DESC, id DESC LIMIT 1`, connectionID).Scan(&n)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &n, nil
+}
+
 // record saves the poll and returns it with its id.
 func (r *Repo) record(ctx context.Context, c *connection.Connection, run Run) (Run, error) {
 	err := r.pool.QueryRow(ctx, `
-		INSERT INTO ops.poll_runs (project_id, connection_id, trigger, started_at, duration_ms, items_seen, items_ready, items_new, error)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
-		c.ProjectID, c.ID, run.Trigger, run.StartedAt, run.DurationMS, run.ItemsSeen, run.ItemsReady, run.ItemsNew, run.Error).Scan(&run.ID)
+		INSERT INTO ops.poll_runs (project_id, connection_id, trigger, started_at, duration_ms, items_seen, items_ready, items_new, error, warning)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
+		c.ProjectID, c.ID, run.Trigger, run.StartedAt, run.DurationMS, run.ItemsSeen, run.ItemsReady, run.ItemsNew, run.Error, run.Warning).Scan(&run.ID)
 	return run, err
 }

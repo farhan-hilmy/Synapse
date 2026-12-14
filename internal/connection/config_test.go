@@ -80,6 +80,43 @@ func TestNormalizeConfigRejects(t *testing.T) {
 	}
 }
 
+func TestPollPagination(t *testing.T) {
+	base := `{"list_url":"http://h/runs","id_path":"id","event_type":"e.t","pagination":`
+	ok := map[string]string{
+		`{"type":"cursor","cursor_path":"next"}`:              `{"type":"cursor","param":"cursor","cursor_path":"next","max_pages":10}`,
+		`{"type":"page"}`:                                     `{"type":"page","param":"page","start":1,"max_pages":10}`,
+		`{"type":"page","param":"p","start":0,"max_pages":3}`: `{"type":"page","param":"p","start":1,"max_pages":3}`,
+	}
+	for in, want := range ok {
+		out, err := NormalizeConfig(KindPollHTTP, json.RawMessage(base+in+`}`))
+		if err != nil {
+			t.Errorf("%s: %v", in, err)
+			continue
+		}
+		var cfg struct{ Pagination json.RawMessage }
+		_ = json.Unmarshal(out, &cfg)
+		if string(cfg.Pagination) != want {
+			t.Errorf("%s:\n got %s\nwant %s", in, cfg.Pagination, want)
+		}
+	}
+	bad := map[string]string{
+		`{"type":"offset"}`:                             "config.pagination.type",
+		`{"type":"cursor"}`:                             "config.pagination.cursor_path",
+		`{"type":"cursor","cursor_path":"n","start":2}`: "config.pagination.start",
+		`{"type":"page","cursor_path":"n"}`:             "config.pagination.cursor_path",
+		`{"type":"page","start":-1}`:                    "config.pagination.start",
+		`{"type":"page","max_pages":101}`:               "config.pagination.max_pages",
+		`{"type":"page","param":"bad param"}`:           "config.pagination.param",
+		`{"type":"page","extra":1}`:                     "config",
+	}
+	for in, field := range bad {
+		_, err := NormalizeConfig(KindPollHTTP, json.RawMessage(base+in+`}`))
+		if got := fieldOf(err); got != field {
+			t.Errorf("%s: field = %q (err %v), want %q", in, got, err, field)
+		}
+	}
+}
+
 func TestValidateSecret(t *testing.T) {
 	ok := []struct {
 		kind Kind

@@ -138,17 +138,75 @@ func (p *Poller) poll(ctx context.Context, c *connection.Connection) (run Run) {
 	}
 	timeout := time.Duration(cfg.TimeoutSec) * time.Second
 
-	var list any
-	if err := p.getJSON(ctx, cfg.ListURL, sec.Headers, timeout, &list); err != nil {
-		problems = append(problems, "list: "+err.Error())
-		return run
-	}
-	items, err := itemsAt(list, cfg.ItemsPath)
+	// The previous run's list length, for the gap warning without pagination.
+	prevSeen, err := p.repo.previousItemsSeen(ctx, c.ID)
 	if err != nil {
-		problems = append(problems, err.Error())
+		problems = append(problems, "read previous poll: "+err.Error())
 		return run
 	}
-	run.ItemsSeen = len(items)
+
+	pg := cfg.Pagination
+	pageURL := cfg.ListURL
+	var last pageResult
+	pages := 0
+	for {
+		pages++
+		var list any
+		if err := p.getJSON(ctx, pageURL, sec.Headers, timeout, &list); err != nil {
+			problems = append(problems, pageLabel(pg, pages)+"list: "+err.Error())
+			return run
+		}
+		items, err := itemsAt(list, cfg.ItemsPath)
+		if err != nil {
+			problems = append(problems, pageLabel(pg, pages)+err.Error())
+			return run
+		}
+		last = p.processPage(ctx, c, cfg, sec, timeout, items, pageLabel(pg, pages), &problems)
+		run.ItemsSeen += last.seen
+		run.ItemsReady += last.ready
+		run.ItemsNew += last.new
+		if last.fatal {
+			return run
+		}
+
+		// Decide whether to fetch another page.
+		if pg == nil || last.ready > 0 && last.new == 0 || last.seen == 0 {
+			break // no pagination; or this page had nothing new; or it was empty
+		}
+		next, ok := nextPageURL(cfg.ListURL, pg, list, pages)
+		if !ok {
+			break // the list says there is no next page
+		}
+		if pages >= pg.MaxPages {
+			// Stopped by the cap while the last page was still all new.
+			if last.ready > 0 && last.new == last.ready {
+				w := fmt.Sprintf("stopped after max_pages (%d) while every ready item on the last page was new; "+
+					"some may have been missed. Raise max_pages or poll more often", pg.MaxPages)
+				run.Warning = &w
+			}
+			break
+		}
+		pageURL = next
+	}
+
+	if pg == nil && gapLikely(prevSeen, run.ItemsSeen, run.ItemsReady, run.ItemsNew) {
+		w := "every ready item was new and the list was as long as on the last poll; some may have been missed. " +
+			"Poll more often or set pagination"
+		run.Warning = &w
+	}
+	return run
+}
+
+// pageResult is what one list response produced.
+type pageResult struct {
+	seen, ready, new int
+	fatal            bool // the poll can't go on (e.g. the database is down)
+}
+
+// processPage ingests the new ready items of one list response.
+func (p *Poller) processPage(ctx context.Context, c *connection.Connection, cfg connection.PollHTTPConfig,
+	sec connection.PollHTTPSecret, timeout time.Duration, items []any, label string, problems *[]string) pageResult {
+	res := pageResult{seen: len(items)}
 
 	// Keep ready items that have an id.
 	type readyItem struct {
@@ -162,14 +220,14 @@ func (p *Poller) poll(ctx context.Context, c *connection.Connection) (run Run) {
 		}
 		id, ok := itemID(item, cfg.IDPath)
 		if !ok {
-			problems = append(problems, fmt.Sprintf("item %d has no string or number at id_path %q", i, cfg.IDPath))
+			*problems = append(*problems, fmt.Sprintf("%sitem %d has no string or number at id_path %q", label, i, cfg.IDPath))
 			continue
 		}
 		ready = append(ready, readyItem{id: id, item: item})
 	}
-	run.ItemsReady = len(ready)
+	res.ready = len(ready)
 	if len(ready) == 0 {
-		return run
+		return res
 	}
 
 	// Skip items already ingested, before any detail request.
@@ -179,8 +237,9 @@ func (p *Poller) poll(ctx context.Context, c *connection.Connection) (run Run) {
 	}
 	known, err := p.repo.knownKeys(ctx, c.ProjectID, keys)
 	if err != nil {
-		problems = append(problems, "check known items: "+err.Error())
-		return run
+		*problems = append(*problems, "check known items: "+err.Error())
+		res.fatal = true
+		return res
 	}
 
 	for i, it := range ready {
@@ -189,22 +248,71 @@ func (p *Poller) poll(ctx context.Context, c *connection.Connection) (run Run) {
 		}
 		payload, err := p.payloadFor(ctx, cfg, sec, timeout, it.id, it.item)
 		if err != nil {
-			problems = append(problems, fmt.Sprintf("item %s: %s", it.id, err))
+			*problems = append(*problems, fmt.Sprintf("item %s: %s", it.id, err))
 			continue
 		}
-		res, err := p.ingester.Ingest(ctx, ingest.Input{
+		r, err := p.ingester.Ingest(ctx, ingest.Input{
 			ProjectID: c.ProjectID, SourceConnectionID: &c.ID, Type: cfg.EventType,
 			IdempotencyKey: keys[i], Payload: payload,
 		})
 		if err != nil {
-			problems = append(problems, fmt.Sprintf("item %s: ingest: %s", it.id, ingestMessage(err)))
+			*problems = append(*problems, fmt.Sprintf("item %s: ingest: %s", it.id, ingestMessage(err)))
 			continue
 		}
-		if !res.Duplicate {
-			run.ItemsNew++
+		if !r.Duplicate {
+			res.new++
 		}
 	}
-	return run
+	return res
+}
+
+// gapLikely reports whether a poll without pagination may have missed items:
+// every ready item was new, and the list was exactly as long as last time —
+// the sign of a fixed-length list that more items scrolled through.
+func gapLikely(prevSeen *int, seen, ready, newItems int) bool {
+	return prevSeen != nil && *prevSeen > 0 && seen == *prevSeen && ready > 0 && newItems == ready
+}
+
+// pageLabel prefixes problems with the page number when the poll is paginated.
+func pageLabel(pg *connection.Pagination, page int) string {
+	if pg == nil {
+		return ""
+	}
+	return fmt.Sprintf("page %d: ", page)
+}
+
+// nextPageURL builds the URL of the page after the given one, or reports
+// that there is none (a cursor list without a next cursor).
+func nextPageURL(listURL string, pg *connection.Pagination, list any, pages int) (string, bool) {
+	var value string
+	switch pg.Type {
+	case connection.PaginationCursor:
+		v, ok := filter.Lookup(list, pg.CursorPath)
+		if !ok {
+			return "", false
+		}
+		switch v := v.(type) {
+		case string:
+			value = v
+		case float64:
+			value = strconv.FormatFloat(v, 'f', -1, 64)
+		}
+		if value == "" {
+			return "", false
+		}
+	case connection.PaginationPage:
+		value = strconv.Itoa(pg.Start + pages)
+	default:
+		return "", false
+	}
+	u, err := url.Parse(listURL)
+	if err != nil {
+		return "", false
+	}
+	q := u.Query()
+	q.Set(pg.Param, value)
+	u.RawQuery = q.Encode()
+	return u.String(), true
 }
 
 // payloadFor returns the event payload: the detail response when detail_url

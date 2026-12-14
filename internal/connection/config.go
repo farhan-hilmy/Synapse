@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"golang.org/x/net/http/httpguts"
@@ -51,7 +52,31 @@ type PollHTTPConfig struct {
 	EventType   string        `json:"event_type"`
 	IntervalSec int           `json:"interval_sec"`
 	TimeoutSec  int           `json:"timeout_sec"`
+	Pagination  *Pagination   `json:"pagination,omitempty"` // nil = read only the first response
 }
+
+// Pagination makes a poll follow list_url beyond its first response.
+//
+//	cursor: read the next cursor from the response at CursorPath and send it as Param
+//	page:   send Param = Start, Start+1, … until a page has no items
+//
+// Either way the poll stops at the first page with no new ready items (lists
+// are expected newest first), or after MaxPages.
+type Pagination struct {
+	Type       string `json:"type"`                  // "cursor" or "page"
+	Param      string `json:"param"`                 // query parameter; default "cursor" or "page"
+	CursorPath string `json:"cursor_path,omitempty"` // cursor only: where the next cursor is
+	Start      int    `json:"start,omitempty"`       // page only: the first page number (default 1)
+	MaxPages   int    `json:"max_pages"`             // default 10, at most 100
+}
+
+const (
+	PaginationCursor = "cursor"
+	PaginationPage   = "page"
+
+	defaultMaxPages = 10
+	maxMaxPages     = 100
+)
 
 type PollHTTPSecret struct {
 	Headers map[string]string `json:"headers,omitempty"`
@@ -238,8 +263,55 @@ func (c *PollHTTPConfig) normalize() *FieldError {
 	if c.IntervalSec < 5 || c.IntervalSec > 3600 {
 		return fieldErr("config.interval_sec", "must be between 5 and 3600")
 	}
+	if c.Pagination != nil {
+		if err := c.Pagination.normalize(); err != nil {
+			return err
+		}
+	}
 	return normalizeTimeout(&c.TimeoutSec)
 }
+
+func (p *Pagination) normalize() *FieldError {
+	switch p.Type {
+	case PaginationCursor:
+		if p.Param == "" {
+			p.Param = "cursor"
+		}
+		if !validPath(p.CursorPath) {
+			return fieldErr("config.pagination.cursor_path", "is required for cursor pagination: a dotted path such as next_cursor")
+		}
+		if p.Start != 0 {
+			return fieldErr("config.pagination.start", "only applies to page pagination")
+		}
+	case PaginationPage:
+		if p.Param == "" {
+			p.Param = "page"
+		}
+		if p.CursorPath != "" {
+			return fieldErr("config.pagination.cursor_path", "only applies to cursor pagination")
+		}
+		if p.Start == 0 {
+			p.Start = 1
+		}
+		if p.Start < 0 {
+			return fieldErr("config.pagination.start", "must be 0 or more")
+		}
+	default:
+		return fieldErr("config.pagination.type", "must be cursor or page")
+	}
+	if !queryParam.MatchString(p.Param) {
+		return fieldErr("config.pagination.param", "must be a query parameter name: letters, digits, _ . - [ ]")
+	}
+	if p.MaxPages == 0 {
+		p.MaxPages = defaultMaxPages
+	}
+	if p.MaxPages < 1 || p.MaxPages > maxMaxPages {
+		return fieldErr("config.pagination.max_pages", "must be between 1 and %d", maxMaxPages)
+	}
+	return nil
+}
+
+var queryParam = regexp.MustCompile(`^[A-Za-z0-9_.\-\[\]]{1,64}$`)
 
 func (c *HTTPOutConfig) normalize() *FieldError {
 	if err := validateURL("config.url", c.URL); err != nil {
