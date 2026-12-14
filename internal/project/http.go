@@ -17,6 +17,7 @@ import (
 type store interface {
 	CreateProject(ctx context.Context, p Project) (Project, error)
 	GetProject(ctx context.Context, id uuid.UUID) (Project, error)
+	UpdateProject(ctx context.Context, p Project) (Project, error)
 	ListProjects(ctx context.Context, limit int, after *httpx.Cursor) ([]Project, error)
 	CreateAPIKey(ctx context.Context, k APIKey, hash []byte) (APIKey, error)
 	ListAPIKeys(ctx context.Context, projectID uuid.UUID) ([]APIKey, error)
@@ -44,6 +45,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	admin("POST /v1/admin/projects", h.createProject)
 	admin("GET /v1/admin/projects", h.listProjects)
 	admin("GET /v1/admin/projects/{id}", h.getProject)
+	admin("PATCH /v1/admin/projects/{id}", h.updateProject)
 	admin("POST /v1/admin/projects/{id}/api-keys", h.createAPIKey)
 	admin("GET /v1/admin/projects/{id}/api-keys", h.listAPIKeys)
 	admin("DELETE /v1/admin/projects/{id}/api-keys/{key_id}", h.revokeAPIKey)
@@ -178,6 +180,44 @@ func (h *Handler) getProject(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	p, err := h.store.GetProject(r.Context(), id)
+	if err != nil {
+		return notFound(err, "project")
+	}
+	httpx.WriteJSON(w, http.StatusOK, p)
+	return nil
+}
+
+// updateProject changes a project's name or retention period; the slug is fixed.
+func (h *Handler) updateProject(w http.ResponseWriter, r *http.Request) error {
+	id, err := pathID(r, "id", "project")
+	if err != nil {
+		return err
+	}
+	var req struct {
+		Name          httpx.Optional[string] `json:"name"`
+		RetentionDays httpx.Optional[int]    `json:"retention_days"`
+	}
+	if err := httpx.DecodeJSON(w, r, &req, maxBody); err != nil {
+		return err
+	}
+	p, err := h.store.GetProject(r.Context(), id)
+	if err != nil {
+		return notFound(err, "project")
+	}
+	if req.Name.Set {
+		if msg := validateName("name", req.Name.Value); req.Name.Null || msg != "" {
+			return httpx.ValidationFailed("name", "name must be 1–200 characters")
+		}
+		p.Name = strings.TrimSpace(req.Name.Value)
+	}
+	if req.RetentionDays.Set {
+		n := req.RetentionDays.Value
+		if req.RetentionDays.Null || n < MinRetentionDays || n > MaxRetentionDays {
+			return httpx.ValidationFailed("retention_days", "retention_days must be between %d and %d", MinRetentionDays, MaxRetentionDays)
+		}
+		p.RetentionDays = n
+	}
+	p, err = h.store.UpdateProject(r.Context(), p)
 	if err != nil {
 		return notFound(err, "project")
 	}

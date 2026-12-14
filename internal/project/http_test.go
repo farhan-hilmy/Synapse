@@ -37,6 +37,17 @@ func (f *fakeStore) CreateProject(_ context.Context, p Project) (Project, error)
 		}
 	}
 	p.CreatedAt = time.Now()
+	p.RetentionDays = 30 // the column default
+	f.projects[p.ID] = p
+	return p, nil
+}
+
+func (f *fakeStore) UpdateProject(_ context.Context, p Project) (Project, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.projects[p.ID]; !ok {
+		return Project{}, ErrNotFound
+	}
 	f.projects[p.ID] = p
 	return p, nil
 }
@@ -211,6 +222,33 @@ func TestProjectAndKeyLifecycle(t *testing.T) {
 	}
 	rec, _ = h.do("GET", "/v1/project", token, nil)
 	h.mustStatus(rec, http.StatusUnauthorized)
+}
+
+func TestUpdateProjectRetention(t *testing.T) {
+	h := newHarness(t)
+	_, p := h.do("POST", "/v1/admin/projects", adminToken, map[string]string{"slug": "keep-me", "name": "Keep"})
+	if p["retention_days"] != 30.0 {
+		t.Fatalf("default retention = %v", p["retention_days"])
+	}
+	path := "/v1/admin/projects/" + p["id"].(string)
+
+	rec, got := h.do("PATCH", path, adminToken, map[string]any{"retention_days": 7})
+	h.mustStatus(rec, http.StatusOK)
+	if got["retention_days"] != 7.0 || got["name"] != "Keep" || got["slug"] != "keep-me" {
+		t.Fatalf("after patch: %v", got)
+	}
+	for _, body := range []map[string]any{{"retention_days": 0}, {"retention_days": 366}, {"retention_days": nil}, {"name": ""}} {
+		rec, got := h.do("PATCH", path, adminToken, body)
+		if rec.Code != http.StatusUnprocessableEntity || errCode(got) != "validation_failed" {
+			t.Errorf("%v: got %d %v", body, rec.Code, got)
+		}
+	}
+	rec, _ = h.do("PATCH", path, adminToken, map[string]any{"slug": "renamed"})
+	h.mustStatus(rec, http.StatusBadRequest) // the slug can't change
+	rec, _ = h.do("PATCH", path, "", map[string]any{"retention_days": 7})
+	h.mustStatus(rec, http.StatusUnauthorized)
+	rec, _ = h.do("PATCH", "/v1/admin/projects/"+uuid.NewString(), adminToken, map[string]any{"retention_days": 7})
+	h.mustStatus(rec, http.StatusNotFound)
 }
 
 func TestKeyCannotBeRevokedThroughAnotherProject(t *testing.T) {

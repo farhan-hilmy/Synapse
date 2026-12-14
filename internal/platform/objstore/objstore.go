@@ -95,6 +95,11 @@ func (s *Store) Open(ctx context.Context, key string) (io.ReadCloser, error) {
 	return obj, nil
 }
 
+// Delete removes key. Deleting a key that doesn't exist is not an error.
+func (s *Store) Delete(ctx context.Context, key string) error {
+	return s.client.RemoveObject(ctx, s.bucket, key, minio.RemoveObjectOptions{})
+}
+
 // Name is used by GET /readyz.
 func (s *Store) Name() string { return "object_storage" }
 

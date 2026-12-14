@@ -84,7 +84,8 @@ CREATE TABLE core.projects (
   id          uuid PRIMARY KEY,
   slug        text NOT NULL UNIQUE CHECK (slug ~ '^[a-z0-9][a-z0-9-]{1,62}$'),
   name        text NOT NULL,
-  created_at  timestamptz NOT NULL DEFAULT now()
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  retention_days int NOT NULL DEFAULT 30 CHECK (retention_days BETWEEN 1 AND 365)
 );
 
 CREATE TABLE core.api_keys (
@@ -265,6 +266,13 @@ All loops run as goroutines inside `synapse serve`. Each one claims work with a 
 A worker only records an attempt while it still holds the lease (`status = 'in_progress' AND attempts = <its attempt>`). If the reaper got there first, the late result is discarded. Every transition that ends a delivery locks the event row and recalculates the event's status in the same transaction. Without the lock, two deliveries of one event finishing at once could each see the other as unfinished and leave the event `pending` forever.
 | Poll scheduler | every 1 s | claims `poll_http` connections with `next_poll_at <= now()`, sets the next `next_poll_at` |
 | Export worker | every 2 s | claims `queued` exports |
+| Retention job | every hour | deletes data past each project's `retention_days` (below) |
+
+**Retention.** One instance at a time runs the job, under a Postgres advisory lock. It deletes in batches of 1000 rows, so no statement holds locks for long:
+- **Events:** finished events (`delivered`, `failed` or `no_route`) received before the cutoff are deleted, with their deliveries and attempts. A `pending` event is never deleted, however old it is, because it still has work to do.
+- **Poll runs:** those started before the cutoff are deleted.
+- **Exports:** finished exports (`succeeded` or `failed`) requested before the cutoff are deleted. The file in object storage goes first. If the file can't be deleted, the export row is kept, so the file isn't orphaned, and the next run tries again.
+- **Logging:** each run logs what it deleted.
 
 **Ingest transaction**
 1. Validate: `type` matches `^[a-z0-9][a-z0-9._-]{0,127}$`, the payload is a JSON object of at most 1 MiB.
@@ -391,7 +399,8 @@ The base path is `/v1`. Requests and responses are JSON.
 |---|---|---|
 | POST | `/v1/admin/projects` | `{slug, name}` → `201` project. `409` if the slug is taken. |
 | GET | `/v1/admin/projects` | → paginated list, newest first |
-| GET | `/v1/admin/projects/{id}` | → project |
+| GET | `/v1/admin/projects/{id}` | → project (includes `retention_days`) |
+| PATCH | `/v1/admin/projects/{id}` | `{name?, retention_days?}` → project. `retention_days` must be between 1 and 365 (`422` otherwise). The slug can't change. |
 | POST | `/v1/admin/projects/{id}/api-keys` | `{name}` → `201 {id, project_id, name, prefix, created_at, last_used_at, revoked_at, token}`. The **token is shown only once**. |
 | GET | `/v1/admin/projects/{id}/api-keys` | → `{items: [...]}`, the project's keys without tokens |
 | DELETE | `/v1/admin/projects/{id}/api-keys/{key_id}` | → `204` (revokes the key; repeating it is harmless) |
@@ -594,6 +603,6 @@ Entropy exposes `GET /api/runs` (the latest runs, newest first) and `GET /api/ru
 
 ## 13. Out of scope for the MVP
 
-Payload transformation or a mapping DSL; OR and regex filters; RabbitMQ or Kafka backends; email and Teams notifications as built-in destinations; scheduled or recurring exports; retention and purge jobs; RBAC and users (there is only an admin token plus project keys); editing configuration from the dashboard; multiple regions; OpenTelemetry export; rate limiting per project.
+Payload transformation or a mapping DSL; OR and regex filters; RabbitMQ or Kafka backends; email and Teams notifications as built-in destinations; scheduled or recurring exports; RBAC and users (there is only an admin token plus project keys); editing configuration from the dashboard; multiple regions; OpenTelemetry export; rate limiting per project.
 
 Each of these fits the design without a schema rewrite: a new connection `kind`, a new column, or a new worker.
