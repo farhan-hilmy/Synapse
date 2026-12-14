@@ -38,6 +38,23 @@ Object storage can be any S3-compatible server: the compose file runs RustFS, an
 
 > **Podman on WSL:** if `localhost:55432` refuses connections while the containers are running, WSL isn't forwarding ports to Windows. Use the Podman VM's IP instead (`wsl -d podman-machine-default -- ip -4 addr show eth0`) in `.env`.
 
+## Run in a container
+
+The `Dockerfile` builds one static binary on a distroless base, running as a non-root user (about 20 MB). To run everything, Synapse included:
+
+```sh
+podman compose -f deploy/compose.yaml --profile app up -d --build   # Synapse on :8080
+```
+
+The `app` profile uses the development admin token and master key from `.env.example`. Set `SYNAPSE_ADMIN_TOKEN` and `SYNAPSE_MASTER_KEY` in your environment to override them. Inside compose, presigned download URLs point at `rustfs:9000`, which only the containers can reach, so download with `?mode=stream` from outside.
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every push to `main` and on every pull request. It has three jobs:
+- **Lint and unit tests:** `gofmt`, `go vet` (including the `integration` and `e2e` tags) and the unit tests with `-race`.
+- **Integration tests:** run against Postgres 16 and RustFS service containers.
+- **Container image:** builds the image and checks that it refuses to start without configuration.
+
 ## Configuration
 
 | Variable | Default | Purpose |
