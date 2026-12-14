@@ -38,7 +38,7 @@ func NewHandler(s store, adminToken string) *Handler {
 const maxBody = 16 << 10
 
 // Register mounts the admin API and GET /v1/project.
-func (h *Handler) Register(mux *http.ServeMux) {
+func (h *Handler) Register(mux httpx.Router) {
 	admin := func(pattern string, fn httpx.HandlerFunc) {
 		mux.Handle(pattern, h.RequireAdmin(httpx.Handle(fn)))
 	}

@@ -1,0 +1,8 @@
+# Lint settings for api/openapi.yaml (CI runs `redocly lint`).
+extends:
+  - recommended
+rules:
+  # The only server listed is the local default, on purpose.
+  no-server-example.com: off
+  # GET /v1/openapi.yaml has no error responses: it can't fail that way.
+  operation-4xx-response: off

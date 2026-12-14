@@ -1,0 +1,1070 @@
+openapi: 3.1.0
+info:
+  title: Synapse API
+  version: 0.2.0
+  summary: Connect. Process. Understand.
+  description: |
+    Synapse is a central integration platform. An application connects once
+    (webhook, HTTP push, or Synapse polling its API), and Synapse handles
+    ingestion, routing, retries, monitoring, reports and artifact storage.
+
+    **Authentication.** Admin endpoints (`/v1/admin/*`) take the admin token
+    (`SYNAPSE_ADMIN_TOKEN`). Every other endpoint takes a project API key and
+    acts on that key's project only; a resource of another project is a `404`.
+    Webhooks (`POST /v1/hooks/{connection_id}`) are authenticated by the
+    connection's own secret instead.
+
+    **Errors** use one format: `{"error": {"code", "message", "details"}}`.
+
+    **Lists** are paginated with `?limit=` (default 50, max 200) and
+    `?cursor=`, and answer `{"items": [...], "next_cursor": "…" | null}`.
+
+    The design behind the API is in ARCHITECTURE.md §8.
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+servers:
+  - url: http://localhost:8080
+    description: Local development
+security:
+  - projectKey: []
+tags:
+  - name: Admin
+    description: Projects and API keys (admin token).
+  - name: Connections
+    description: Endpoints of outside applications.
+  - name: Routes
+    description: Which events go to which destination.
+  - name: Ingest
+    description: Sending events to Synapse.
+  - name: Deliveries
+    description: Events on their way to destinations.
+  - name: Monitoring
+    description: What happened, and how connections are doing.
+  - name: Exports
+    description: Report files built from events.
+  - name: Meta
+    description: The API itself.
+
+paths:
+  /v1/openapi.yaml:
+    get:
+      tags: [Meta]
+      operationId: getOpenAPI
+      summary: This document
+      security: []
+      responses:
+        "200":
+          description: The OpenAPI spec.
+          content:
+            application/yaml:
+              schema: { type: string }
+
+  # ── Admin ────────────────────────────────────────────────────────────────
+  /v1/admin/projects:
+    post:
+      tags: [Admin]
+      operationId: createProject
+      summary: Create a project
+      security: [{ adminToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [slug, name]
+              additionalProperties: false
+              properties:
+                slug: { type: string, pattern: "^[a-z0-9][a-z0-9-]{1,62}$", examples: [entropy] }
+                name: { type: string, minLength: 1, maxLength: 200, examples: [Entropy] }
+      responses:
+        "201": { description: "Created.", content: { application/json: { schema: { $ref: "#/components/schemas/Project" } } } }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    get:
+      tags: [Admin]
+      operationId: listProjects
+      summary: List projects, newest first
+      security: [{ adminToken: [] }]
+      parameters: [{ $ref: "#/components/parameters/limit" }, { $ref: "#/components/parameters/cursor" }]
+      responses:
+        "200":
+          description: A page of projects.
+          content: { application/json: { schema: { $ref: "#/components/schemas/ProjectPage" } } }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/admin/projects/{id}:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    get:
+      tags: [Admin]
+      operationId: getProject
+      summary: Get a project
+      security: [{ adminToken: [] }]
+      responses:
+        "200": { description: "The project.", content: { application/json: { schema: { $ref: "#/components/schemas/Project" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    patch:
+      tags: [Admin]
+      operationId: updateProject
+      summary: Change a project's name or retention period
+      description: The slug can't change. Finished events, logs and exports older than `retention_days` are deleted by an hourly job.
+      security: [{ adminToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                name: { type: string, minLength: 1, maxLength: 200 }
+                retention_days: { type: integer, minimum: 1, maximum: 365 }
+      responses:
+        "200": { description: "The updated project.", content: { application/json: { schema: { $ref: "#/components/schemas/Project" } } } }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/admin/projects/{id}/api-keys:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    post:
+      tags: [Admin]
+      operationId: createAPIKey
+      summary: Create an API key
+      description: The response is the only time the token is shown. Only its SHA-256 hash is stored.
+      security: [{ adminToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              additionalProperties: false
+              properties:
+                name: { type: string, minLength: 1, maxLength: 200, examples: [entropy-poller] }
+      responses:
+        "201": { description: "Created.", content: { application/json: { schema: { $ref: "#/components/schemas/CreatedAPIKey" } } } }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    get:
+      tags: [Admin]
+      operationId: listAPIKeys
+      summary: List a project's API keys (without tokens)
+      security: [{ adminToken: [] }]
+      responses:
+        "200":
+          description: The keys.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/APIKey" } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/admin/projects/{id}/api-keys/{key_id}:
+    parameters:
+      - { $ref: "#/components/parameters/id" }
+      - { name: key_id, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      tags: [Admin]
+      operationId: revokeAPIKey
+      summary: Revoke an API key
+      description: Revoking an already revoked key succeeds.
+      security: [{ adminToken: [] }]
+      responses:
+        "204": { description: "Revoked." }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/project:
+    get:
+      tags: [Admin]
+      operationId: getCurrentProject
+      summary: The project of the API key in use
+      description: Lets a client check its key.
+      responses:
+        "200": { description: "The key's project.", content: { application/json: { schema: { $ref: "#/components/schemas/Project" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  # ── Connections ──────────────────────────────────────────────────────────
+  /v1/connections:
+    post:
+      tags: [Connections]
+      operationId: createConnection
+      summary: Create a connection
+      description: |
+        `config` is validated for the `kind` and stored with defaults filled in.
+        `secret` is sealed and never returned; responses show `has_secret`.
+        `webhook_in` connections need a secret.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ConnectionCreate" }
+            examples:
+              httpOut:
+                summary: A destination with a signing key
+                value:
+                  name: ops-webhook
+                  kind: http_out
+                  config: { url: "http://127.0.0.1:18099/hook", timeout_sec: 10 }
+                  secret: { signing_key: entropy-demo-signing-key }
+              pollHTTP:
+                summary: Polling Entropy's finished runs
+                value:
+                  name: entropy-runs
+                  kind: poll_http
+                  config:
+                    list_url: "http://127.0.0.1:7400/api/runs"
+                    items_path: ""
+                    id_path: id
+                    ready: [{ path: state, op: eq, value: done }]
+                    detail_url: "http://127.0.0.1:7400/api/runs/{id}"
+                    event_type: entropy.run.finished
+                    interval_sec: 30
+              webhookIn:
+                summary: A webhook signed with HMAC-SHA256
+                value:
+                  name: orders-hook
+                  kind: webhook_in
+                  config: { auth: hmac_sha256, event_type_path: type, idempotency_path: id }
+                  secret: { key: webhook-secret-0123456789 }
+      responses:
+        "201": { description: "Created.", content: { application/json: { schema: { $ref: "#/components/schemas/Connection" } } } }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    get:
+      tags: [Connections]
+      operationId: listConnections
+      summary: List connections, newest first
+      parameters: [{ $ref: "#/components/parameters/limit" }, { $ref: "#/components/parameters/cursor" }]
+      responses:
+        "200": { description: "A page of connections.", content: { application/json: { schema: { $ref: "#/components/schemas/ConnectionPage" } } } }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/connections/{id}:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    get:
+      tags: [Connections]
+      operationId: getConnection
+      summary: Get a connection
+      responses:
+        "200": { description: "The connection.", content: { application/json: { schema: { $ref: "#/components/schemas/Connection" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    patch:
+      tags: [Connections]
+      operationId: updateConnection
+      summary: Change a connection
+      description: '`config` is replaced as a whole. `"secret": null` removes the secret (not allowed for `webhook_in`). `kind` can''t change.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+                config: { type: object }
+                secret: { type: [object, "null"] }
+                enabled: { type: boolean }
+      responses:
+        "200": { description: "The updated connection.", content: { application/json: { schema: { $ref: "#/components/schemas/Connection" } } } }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    delete:
+      tags: [Connections]
+      operationId: deleteConnection
+      summary: Delete a connection
+      description: Routes that use it as their source are deleted with it. A route still delivering to it blocks the delete (`409`).
+      responses:
+        "204": { description: "Deleted." }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/connections/{id}/poll:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    post:
+      tags: [Connections]
+      operationId: pollNow
+      summary: Poll a poll_http connection now
+      description: Waits for the poll and returns its record. A poll that hit errors is still a `200`; the errors are in the record.
+      responses:
+        "200": { description: "The poll run.", content: { application/json: { schema: { $ref: "#/components/schemas/PollRun" } } } }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/connections/{id}/health:
+    parameters:
+      - { $ref: "#/components/parameters/id" }
+      - name: window
+        in: query
+        description: How far back to look, e.g. `15m`, `1h` or `7d` (5m–7d).
+        schema: { type: string, default: 1h }
+    get:
+      tags: [Monitoring]
+      operationId: getConnectionHealth
+      summary: How a connection is doing
+      description: |
+        `down` after 3 failures in a row; `degraded` with any failure in the window;
+        `healthy` with activity and no failures; `unknown` with no activity.
+      responses:
+        "200": { description: "The connection's health.", content: { application/json: { schema: { $ref: "#/components/schemas/Health" } } } }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  # ── Routes ───────────────────────────────────────────────────────────────
+  /v1/routes:
+    post:
+      tags: [Routes]
+      operationId: createRoute
+      summary: Create a route
+      description: The source must be a `webhook_in` or `poll_http` connection, the destination an `http_out` one, both in the project.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RouteCreate" }
+      responses:
+        "201": { description: "Created.", content: { application/json: { schema: { $ref: "#/components/schemas/Route" } } } }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    get:
+      tags: [Routes]
+      operationId: listRoutes
+      summary: List routes, newest first
+      parameters: [{ $ref: "#/components/parameters/limit" }, { $ref: "#/components/parameters/cursor" }]
+      responses:
+        "200": { description: "A page of routes.", content: { application/json: { schema: { $ref: "#/components/schemas/RoutePage" } } } }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/routes/{id}:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    get:
+      tags: [Routes]
+      operationId: getRoute
+      summary: Get a route
+      responses:
+        "200": { description: "The route.", content: { application/json: { schema: { $ref: "#/components/schemas/Route" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    patch:
+      tags: [Routes]
+      operationId: updateRoute
+      summary: Change a route
+      description: Takes any create field. `null` clears `source_connection_id`, `event_type` or `filter`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+                source_connection_id: { type: [string, "null"], format: uuid }
+                event_type: { type: [string, "null"] }
+                filter: { type: [array, "null"], items: { $ref: "#/components/schemas/Condition" } }
+                destination_connection_id: { type: string, format: uuid }
+                max_attempts: { type: integer, minimum: 1, maximum: 20 }
+                enabled: { type: boolean }
+      responses:
+        "200": { description: "The updated route.", content: { application/json: { schema: { $ref: "#/components/schemas/Route" } } } }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    delete:
+      tags: [Routes]
+      operationId: deleteRoute
+      summary: Delete a route
+      responses:
+        "204": { description: "Deleted." }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  # ── Ingest ───────────────────────────────────────────────────────────────
+  /v1/events:
+    post:
+      tags: [Ingest]
+      operationId: ingestEvent
+      summary: Send an event
+      description: |
+        The event and one delivery per matching enabled route are stored in one
+        transaction. A repeated `Idempotency-Key` returns the existing event
+        (`200`, `duplicate: true`) instead of creating another.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: At most 255 bytes. Without it there is no deduplication.
+          schema: { type: string, maxLength: 255 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/IngestRequest" }
+            examples:
+              orderCreated:
+                summary: An application event
+                value: { type: app.order.created, payload: { order_id: 42, total: 10.5 } }
+      responses:
+        "202": { description: "Stored.", content: { application/json: { schema: { $ref: "#/components/schemas/IngestResult" } } } }
+        "200": { description: "Already received (same idempotency key).", content: { application/json: { schema: { $ref: "#/components/schemas/IngestResult" } } } }
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    get:
+      tags: [Monitoring]
+      operationId: listEvents
+      summary: List events, newest first
+      description: Payloads are left out; get one event for its payload and timeline.
+      parameters:
+        - { name: type, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/EventStatus" } }
+        - { name: source_connection_id, in: query, schema: { type: string, format: uuid } }
+        - { name: from, in: query, description: "Received at or after (RFC 3339).", schema: { type: string, format: date-time } }
+        - { name: to, in: query, description: "Received before (RFC 3339).", schema: { type: string, format: date-time } }
+        - { $ref: "#/components/parameters/limit" }
+        - { $ref: "#/components/parameters/cursor" }
+      responses:
+        "200": { description: "A page of events.", content: { application/json: { schema: { $ref: "#/components/schemas/EventPage" } } } }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/hooks/{connection_id}:
+    parameters:
+      - { name: connection_id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [Ingest]
+      operationId: receiveWebhook
+      summary: Receive a webhook
+      description: |
+        Authenticated by the `webhook_in` connection's secret, not a project key:
+        an HMAC-SHA256 signature of the raw body in the configured header
+        (optionally prefixed `sha256=`), or `Authorization: Bearer <key>`.
+        The whole body is the payload. The event type and idempotency key come
+        from the connection's config. An unknown or disabled connection, or one
+        that isn't `webhook_in`, is a `404`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "202": { description: "Stored.", content: { application/json: { schema: { $ref: "#/components/schemas/IngestResult" } } } }
+        "200": { description: "Already received.", content: { application/json: { schema: { $ref: "#/components/schemas/IngestResult" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /v1/events/{id}:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    get:
+      tags: [Monitoring]
+      operationId: getEventTimeline
+      summary: One event with its deliveries and every attempt
+      responses:
+        "200":
+          description: The event's timeline.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Timeline" }
+              examples:
+                failed:
+                  summary: A delivery that ran out of attempts
+                  value:
+                    id: 0193a2c0-0000-7000-8000-000000000001
+                    type: entropy.run.finished
+                    status: failed
+                    source: { connection_id: 0193a2c0-0000-7000-8000-000000000002, name: entropy-runs, kind: poll_http }
+                    idempotency_key: "0193a2c0-0000-7000-8000-000000000002:run_7f3a"
+                    received_at: "2026-11-30T03:00:00Z"
+                    completed_at: "2026-11-30T03:02:31Z"
+                    payload: { id: run_7f3a, experiment: redis-down, verdict: failed }
+                    deliveries:
+                      - id: 0193a2c0-0000-7000-8000-000000000003
+                        route_id: 0193a2c0-0000-7000-8000-000000000004
+                        route: failed-runs
+                        destination_connection_id: 0193a2c0-0000-7000-8000-000000000005
+                        destination: ops-webhook
+                        status: dead
+                        attempts: 3
+                        max_attempts: 3
+                        next_attempt_at: null
+                        last_error: HTTP 503 Service Unavailable
+                        created_at: "2026-11-30T03:00:00Z"
+                        completed_at: "2026-11-30T03:02:31Z"
+                        attempt_history:
+                          - attempt: 1
+                            started_at: "2026-11-30T03:00:01Z"
+                            duration_ms: 41
+                            http_status: 503
+                            outcome: retryable_error
+                            error: HTTP 503 Service Unavailable
+                            response_excerpt: '{"ok":false}'
+        "404": { $ref: "#/components/responses/NotFound" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  # ── Deliveries ───────────────────────────────────────────────────────────
+  /v1/deliveries/{id}/retry:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    post:
+      tags: [Deliveries]
+      operationId: retryDelivery
+      summary: Retry a dead delivery
+      description: Gives the delivery a fresh attempt budget and makes it due now. Only a `dead` delivery can be retried.
+      responses:
+        "202":
+          description: Queued again.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [delivery_id, status]
+                properties:
+                  delivery_id: { type: string, format: uuid }
+                  status: { type: string, const: pending }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  # ── Monitoring ───────────────────────────────────────────────────────────
+  /v1/reports/summary:
+    get:
+      tags: [Monitoring]
+      operationId: getSummary
+      summary: Activity between two times
+      parameters:
+        - { name: from, in: query, description: "Default 24 h before `to` (RFC 3339).", schema: { type: string, format: date-time } }
+        - { name: to, in: query, description: "Default now (RFC 3339). The range can be at most 90 days.", schema: { type: string, format: date-time } }
+      responses:
+        "200": { description: "The summary.", content: { application/json: { schema: { $ref: "#/components/schemas/Summary" } } } }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  # ── Exports ──────────────────────────────────────────────────────────────
+  /v1/exports:
+    post:
+      tags: [Exports]
+      operationId: createExport
+      summary: Request a report file
+      description: The file is built in the background. A query that selects more than 100 000 events is a `422`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ExportCreate" }
+            examples:
+              runsCSV:
+                summary: Entropy runs as CSV
+                value:
+                  format: csv
+                  query: { type: entropy.run.finished }
+                  fields: [payload.experiment, payload.verdict, payload.reason]
+      responses:
+        "202":
+          description: Queued.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [export_id, status]
+                properties:
+                  export_id: { type: string, format: uuid }
+                  status: { type: string, const: queued }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    get:
+      tags: [Exports]
+      operationId: listExports
+      summary: List exports, newest first
+      parameters: [{ $ref: "#/components/parameters/limit" }, { $ref: "#/components/parameters/cursor" }]
+      responses:
+        "200": { description: "A page of exports.", content: { application/json: { schema: { $ref: "#/components/schemas/ExportPage" } } } }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/exports/{id}:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    get:
+      tags: [Exports]
+      operationId: getExport
+      summary: An export's status, error and file
+      responses:
+        "200": { description: "The export.", content: { application/json: { schema: { $ref: "#/components/schemas/Export" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/exports/{id}/download:
+    parameters:
+      - { $ref: "#/components/parameters/id" }
+      - name: mode
+        in: query
+        description: Leave out for a redirect; `url` for the link as JSON; `stream` to get the bytes through Synapse.
+        schema: { type: string, enum: [url, stream] }
+    get:
+      tags: [Exports]
+      operationId: downloadExport
+      summary: Download an export's file
+      description: Links are presigned for 15 minutes, for `SYNAPSE_S3_PUBLIC_ENDPOINT` when set.
+      responses:
+        "302":
+          description: Redirect to a presigned URL.
+          headers: { Location: { schema: { type: string, format: uri } } }
+        "200":
+          description: The link (`mode=url`) or the file (`mode=stream`).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url, expires_at]
+                properties:
+                  url: { type: string, format: uri }
+                  expires_at: { type: string, format: date-time }
+            text/csv: { schema: { type: string } }
+            application/x-ndjson: { schema: { type: string } }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+components:
+  securitySchemes:
+    adminToken:
+      type: http
+      scheme: bearer
+      description: The admin token (`SYNAPSE_ADMIN_TOKEN`).
+    projectKey:
+      type: http
+      scheme: bearer
+      description: A project API key, `syn_<43 base62 characters>`.
+
+  parameters:
+    id: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+    cursor: { name: cursor, in: query, description: "The `next_cursor` of the previous page.", schema: { type: string } }
+
+  responses:
+    InvalidRequest: { description: "Malformed body or query.", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    Unauthorized: { description: "Missing or invalid credentials.", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    NotFound: { description: "No such resource in this project.", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    Conflict: { description: "Clashes with the current state.", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    PayloadTooLarge: { description: "The body is over 1 MiB.", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    ValidationFailed: { description: "A field is invalid; `details.field` names it.", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    Unavailable: { description: "A dependency is down.", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum: [invalid_request, unauthorized, not_found, conflict, payload_too_large, validation_failed, unavailable, internal_error]
+            message: { type: string }
+            details: { type: object, additionalProperties: true }
+      examples:
+        - error: { code: validation_failed, message: "config.list_url: must be an absolute http or https URL", details: { field: config.list_url } }
+
+    NextCursor: { type: [string, "null"], description: "Pass as `cursor` for the next page; `null` on the last page." }
+
+    Project:
+      type: object
+      required: [id, slug, name, created_at, retention_days]
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        name: { type: string }
+        created_at: { type: string, format: date-time }
+        retention_days: { type: integer, minimum: 1, maximum: 365, default: 30 }
+    ProjectPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Project" } }
+        next_cursor: { $ref: "#/components/schemas/NextCursor" }
+
+    APIKey:
+      type: object
+      required: [id, project_id, name, prefix, created_at, last_used_at, revoked_at]
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        name: { type: string }
+        prefix: { type: string, description: "The first 12 characters of the token, e.g. `syn_ab12cd34`." }
+        created_at: { type: string, format: date-time }
+        last_used_at: { type: [string, "null"], format: date-time }
+        revoked_at: { type: [string, "null"], format: date-time }
+    CreatedAPIKey:
+      allOf:
+        - $ref: "#/components/schemas/APIKey"
+        - type: object
+          required: [token]
+          properties:
+            token: { type: string, description: "Shown only in this response." }
+
+    ConnectionKind: { type: string, enum: [webhook_in, poll_http, http_out] }
+    ConnectionCreate:
+      type: object
+      required: [name, kind, config]
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        kind: { $ref: "#/components/schemas/ConnectionKind" }
+        config:
+          description: Settings for the kind (ARCHITECTURE.md §7.1–7.3).
+          oneOf:
+            - $ref: "#/components/schemas/WebhookInConfig"
+            - $ref: "#/components/schemas/PollHTTPConfig"
+            - $ref: "#/components/schemas/HTTPOutConfig"
+        secret:
+          description: Write-only. `{key}` for `webhook_in`; `{headers}` for `poll_http`; `{signing_key, headers}` for `http_out`.
+          type: object
+        enabled: { type: boolean, default: true }
+    Connection:
+      type: object
+      required: [id, name, kind, config, has_secret, enabled, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        kind: { $ref: "#/components/schemas/ConnectionKind" }
+        config: { type: object, description: "The validated config with defaults filled in." }
+        has_secret: { type: boolean }
+        enabled: { type: boolean }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    ConnectionPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Connection" } }
+        next_cursor: { $ref: "#/components/schemas/NextCursor" }
+    WebhookInConfig:
+      type: object
+      required: [auth]
+      additionalProperties: false
+      properties:
+        auth: { type: string, enum: [hmac_sha256, token] }
+        signature_header: { type: string, default: X-Signature }
+        event_type: { type: string }
+        event_type_path: { type: string }
+        idempotency_path: { type: string }
+    PollHTTPConfig:
+      type: object
+      required: [list_url, id_path, event_type]
+      additionalProperties: false
+      properties:
+        list_url: { type: string, format: uri }
+        items_path: { type: string, default: "" }
+        id_path: { type: string }
+        ready: { type: array, items: { $ref: "#/components/schemas/Condition" } }
+        detail_url: { type: string, description: "May contain `{id}`." }
+        event_type: { type: string }
+        interval_sec: { type: integer, minimum: 5, maximum: 3600, default: 30 }
+        timeout_sec: { type: integer, minimum: 1, maximum: 60, default: 10 }
+    HTTPOutConfig:
+      type: object
+      required: [url]
+      additionalProperties: false
+      properties:
+        url: { type: string, format: uri }
+        timeout_sec: { type: integer, minimum: 1, maximum: 60, default: 10 }
+
+    Condition:
+      type: object
+      required: [path, op]
+      properties:
+        path: { type: string, examples: [payload.verdict] }
+        op: { type: string, enum: [eq, neq, in, exists] }
+        value: { description: "Required for eq, neq and in (an array for in); not allowed for exists." }
+
+    RouteCreate:
+      type: object
+      required: [name, destination_connection_id]
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        source_connection_id: { type: [string, "null"], format: uuid, description: "null = any source" }
+        event_type: { type: [string, "null"], description: "null = any type" }
+        filter: { type: array, items: { $ref: "#/components/schemas/Condition" }, description: "Conditions joined with AND." }
+        destination_connection_id: { type: string, format: uuid }
+        max_attempts: { type: integer, minimum: 1, maximum: 20, default: 5 }
+        enabled: { type: boolean, default: true }
+    Route:
+      type: object
+      required: [id, name, source_connection_id, event_type, filter, destination_connection_id, max_attempts, enabled, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        source_connection_id: { type: [string, "null"], format: uuid }
+        event_type: { type: [string, "null"] }
+        filter: { type: array, items: { $ref: "#/components/schemas/Condition" } }
+        destination_connection_id: { type: string, format: uuid }
+        max_attempts: { type: integer }
+        enabled: { type: boolean }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    RoutePage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Route" } }
+        next_cursor: { $ref: "#/components/schemas/NextCursor" }
+
+    IngestRequest:
+      type: object
+      required: [type, payload]
+      additionalProperties: false
+      properties:
+        type: { type: string, pattern: "^[a-z0-9][a-z0-9._-]{0,127}$" }
+        payload: { type: object, description: "At most 1 MiB." }
+    IngestResult:
+      type: object
+      required: [event_id, status, duplicate]
+      properties:
+        event_id: { type: string, format: uuid }
+        status: { type: string, enum: [pending, no_route, delivered, failed] }
+        duplicate: { type: boolean }
+
+    EventStatus: { type: string, enum: [no_route, pending, delivered, failed] }
+    EventSummary:
+      type: object
+      required: [id, type, status, source_connection_id, idempotency_key, received_at, completed_at]
+      properties:
+        id: { type: string, format: uuid }
+        type: { type: string }
+        status: { $ref: "#/components/schemas/EventStatus" }
+        source_connection_id: { type: [string, "null"], format: uuid }
+        idempotency_key: { type: string }
+        received_at: { type: string, format: date-time }
+        completed_at: { type: [string, "null"], format: date-time }
+    EventPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/EventSummary" } }
+        next_cursor: { $ref: "#/components/schemas/NextCursor" }
+
+    Timeline:
+      type: object
+      required: [id, type, status, source, idempotency_key, received_at, completed_at, payload, deliveries]
+      properties:
+        id: { type: string, format: uuid }
+        type: { type: string }
+        status: { $ref: "#/components/schemas/EventStatus" }
+        source:
+          description: "null for events sent to POST /v1/events."
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [connection_id, name, kind]
+              properties:
+                connection_id: { type: string, format: uuid }
+                name: { type: string }
+                kind: { $ref: "#/components/schemas/ConnectionKind" }
+        idempotency_key: { type: string }
+        received_at: { type: string, format: date-time }
+        completed_at: { type: [string, "null"], format: date-time }
+        payload: { type: object }
+        deliveries: { type: array, items: { $ref: "#/components/schemas/TimelineDelivery" } }
+    TimelineDelivery:
+      type: object
+      required: [id, route_id, route, destination_connection_id, destination, status, attempts, max_attempts,
+                 next_attempt_at, last_error, created_at, completed_at, attempt_history]
+      properties:
+        id: { type: string, format: uuid }
+        route_id: { type: [string, "null"], format: uuid, description: "null once the route is deleted." }
+        route: { type: string, description: "The route's name when the event arrived." }
+        destination_connection_id: { type: [string, "null"], format: uuid }
+        destination: { type: [string, "null"] }
+        status: { type: string, enum: [pending, in_progress, succeeded, dead] }
+        attempts: { type: integer }
+        max_attempts: { type: integer }
+        next_attempt_at: { type: [string, "null"], format: date-time, description: "Only while pending." }
+        last_error: { type: [string, "null"] }
+        created_at: { type: string, format: date-time }
+        completed_at: { type: [string, "null"], format: date-time }
+        attempt_history: { type: array, items: { $ref: "#/components/schemas/Attempt" } }
+    Attempt:
+      type: object
+      required: [attempt, started_at, duration_ms, http_status, outcome, error, response_excerpt]
+      properties:
+        attempt: { type: integer }
+        started_at: { type: string, format: date-time }
+        duration_ms: { type: integer }
+        http_status: { type: [integer, "null"] }
+        outcome: { type: string, enum: [success, retryable_error, permanent_error] }
+        error: { type: [string, "null"] }
+        response_excerpt: { type: [string, "null"], description: "The first 2 KiB of the response." }
+
+    PollRun:
+      type: object
+      required: [id, connection_id, trigger, started_at, duration_ms, items_seen, items_ready, items_new, error]
+      properties:
+        id: { type: integer }
+        connection_id: { type: string, format: uuid }
+        trigger: { type: string, enum: [schedule, manual] }
+        started_at: { type: string, format: date-time }
+        duration_ms: { type: integer }
+        items_seen: { type: integer }
+        items_ready: { type: integer }
+        items_new: { type: integer }
+        error: { type: [string, "null"] }
+
+    Health:
+      type: object
+      required: [connection_id, kind, status, last_success_at, last_error, window, events, polls, deliveries]
+      properties:
+        connection_id: { type: string, format: uuid }
+        kind: { $ref: "#/components/schemas/ConnectionKind" }
+        status: { type: string, enum: [healthy, degraded, down, unknown] }
+        last_success_at: { type: [string, "null"], format: date-time }
+        last_error:
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [at, message]
+              properties:
+                at: { type: string, format: date-time }
+                message: { type: string }
+        window: { type: string }
+        events:
+          description: Inbound connections only.
+          oneOf:
+            - type: "null"
+            - type: object
+              properties:
+                received: { type: integer }
+                last_received_at: { type: [string, "null"], format: date-time }
+        polls:
+          description: poll_http only.
+          oneOf:
+            - type: "null"
+            - type: object
+              properties:
+                total: { type: integer }
+                failed: { type: integer }
+                items_new: { type: integer }
+                p50_ms: { type: [number, "null"] }
+                p95_ms: { type: [number, "null"] }
+        deliveries:
+          description: http_out only.
+          oneOf:
+            - type: "null"
+            - type: object
+              properties:
+                succeeded: { type: integer }
+                retried: { type: integer }
+                dead: { type: integer }
+                p50_ms: { type: [number, "null"] }
+                p95_ms: { type: [number, "null"] }
+
+    Summary:
+      type: object
+      required: [from, to, events, deliveries, latency_ms, top_errors]
+      properties:
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        events:
+          type: object
+          properties:
+            total: { type: integer }
+            by_status: { type: object, additionalProperties: { type: integer } }
+            by_type: { type: object, additionalProperties: { type: integer } }
+        deliveries:
+          type: object
+          properties:
+            succeeded: { type: integer }
+            dead: { type: integer }
+            retries: { type: integer }
+            success_rate: { type: [number, "null"] }
+        latency_ms:
+          type: object
+          properties:
+            p50: { type: [number, "null"] }
+            p95: { type: [number, "null"] }
+        top_errors:
+          type: array
+          items:
+            type: object
+            properties:
+              error: { type: string }
+              count: { type: integer }
+
+    ExportCreate:
+      type: object
+      required: [format, query]
+      additionalProperties: false
+      properties:
+        format: { type: string, enum: [csv, json], description: "json = JSON Lines of whole events." }
+        query:
+          type: object
+          additionalProperties: false
+          properties:
+            type: { type: string }
+            status: { $ref: "#/components/schemas/EventStatus" }
+            source_connection_id: { type: string, format: uuid }
+            from: { type: string, format: date-time }
+            to: { type: string, format: date-time }
+        fields:
+          type: array
+          maxItems: 50
+          items: { type: string }
+          description: CSV only. Dotted paths into `{id, type, status, received_at, payload}`.
+    Export:
+      type: object
+      required: [id, format, query, fields, status, error, row_count, requested_at, started_at, finished_at, artifact]
+      properties:
+        id: { type: string, format: uuid }
+        format: { type: string, enum: [csv, json] }
+        query: { type: object }
+        fields: { type: array, items: { type: string } }
+        status: { type: string, enum: [queued, running, succeeded, failed] }
+        error: { type: [string, "null"] }
+        row_count: { type: [integer, "null"] }
+        requested_at: { type: string, format: date-time }
+        started_at: { type: [string, "null"], format: date-time }
+        finished_at: { type: [string, "null"], format: date-time }
+        artifact:
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [id, content_type, size_bytes, sha256]
+              properties:
+                id: { type: string, format: uuid }
+                content_type: { type: string }
+                size_bytes: { type: integer }
+                sha256: { type: string }
+    ExportPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Export" } }
+        next_cursor: { $ref: "#/components/schemas/NextCursor" }

@@ -18,6 +18,7 @@ import (
 
 	"synapse/internal/connection"
 	"synapse/internal/delivery"
+	"synapse/internal/export"
 	"synapse/internal/ingest"
 	"synapse/internal/monitor"
 	"synapse/internal/platform/dbtest"
@@ -57,6 +58,9 @@ func newAPI(t *testing.T) *api {
 		delivery.NewHandler(delivery.NewRepo(pool), projects.RequireKey),
 		poller.NewHandler(poll, projects.RequireKey),
 		monitor.NewHandler(monitor.NewStore(pool), projects.RequireKey),
+		// Export tests that build files use exportAPI with real storage; here
+		// exports can be requested, but nothing builds them.
+		export.NewHandler(export.NewRepo(pool), dbtest.DeadS3(t), 0, projects.RequireKey),
 	)
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)

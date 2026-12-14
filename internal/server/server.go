@@ -25,7 +25,7 @@ const checkTimeout = 2 * time.Second
 
 // Module mounts its routes on the mux.
 type Module interface {
-	Register(mux *http.ServeMux)
+	Register(mux httpx.Router)
 }
 
 // New returns the root handler: health checks, every module's routes, and a

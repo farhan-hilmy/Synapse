@@ -19,21 +19,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"synapse"
-	"synapse/internal/connection"
-	"synapse/internal/dashboard"
 	"synapse/internal/delivery"
 	"synapse/internal/export"
-	"synapse/internal/ingest"
-	"synapse/internal/monitor"
 	"synapse/internal/platform/config"
 	"synapse/internal/platform/db"
 	"synapse/internal/platform/objstore"
 	"synapse/internal/platform/outbound"
 	"synapse/internal/platform/secrets"
-	"synapse/internal/poller"
-	"synapse/internal/project"
 	"synapse/internal/retention"
-	"synapse/internal/routing"
 	"synapse/internal/server"
 )
 
@@ -133,53 +126,31 @@ func serve(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	projects := project.NewHandler(project.NewStore(pool), cfg.AdminToken)
-	connections := connection.NewStore(pool)
-	deliveries := delivery.NewRepo(pool)
-
-	ingester := ingest.New(pool)
 	client := outbound.NewClient(cfg.BlockPrivateURLs)
-	poll := poller.New(poller.NewRepo(pool), ingester, sealer, client, logger, poller.Options{})
-	exports := export.NewRepo(pool)
+	a, err := newApp(pool, store, sealer, client, logger, cfg.AdminToken)
+	if err != nil {
+		return err
+	}
 
 	// Background work stops when ctx is cancelled; in-flight attempts and polls finish first.
 	var workers sync.WaitGroup
 	defer workers.Wait()
 	if cfg.RunWorkers {
 		if cfg.DeliveryWorkers > 0 {
-			dp := delivery.NewPool(deliveries, connections, sealer, client, logger, delivery.Options{Workers: cfg.DeliveryWorkers})
+			dp := delivery.NewPool(a.deliveries, a.connections, sealer, client, logger, delivery.Options{Workers: cfg.DeliveryWorkers})
 			workers.Go(func() { dp.Run(ctx) })
 		}
-		workers.Go(func() { poll.Run(ctx) })
-		ew := export.NewWorker(exports, store, logger, export.Options{})
+		workers.Go(func() { a.poll.Run(ctx) })
+		ew := export.NewWorker(a.exports, store, logger, export.Options{})
 		workers.Go(func() { ew.Run(ctx) })
 		rj := retention.New(pool, store, logger, retention.Options{})
 		workers.Go(func() { rj.Run(ctx) })
 		logger.Info("background workers started", "delivery_workers", cfg.DeliveryWorkers, "poller", true, "exports", true, "retention", true)
 	}
 
-	ui, err := dashboard.New(dashboard.Services{
-		Projects: project.NewStore(pool), Connections: connections, Monitor: monitor.NewStore(pool),
-		Exports: exports, Storage: store,
-	}, cfg.AdminToken)
-	if err != nil {
-		return err
-	}
-
 	srv := &http.Server{
-		Addr: cfg.HTTPAddr,
-		Handler: server.New(logger,
-			[]server.Checker{db.Checker{Pool: pool}, store},
-			projects,
-			connection.NewHandler(connections, sealer, projects.RequireKey),
-			routing.NewHandler(routing.NewStore(pool), connections, projects.RequireKey),
-			ingest.NewHandler(ingester, connections, sealer, projects.RequireKey),
-			delivery.NewHandler(deliveries, projects.RequireKey),
-			poller.NewHandler(poll, projects.RequireKey),
-			monitor.NewHandler(monitor.NewStore(pool), projects.RequireKey),
-			export.NewHandler(exports, store, 0, projects.RequireKey),
-			ui,
-		),
+		Addr:              cfg.HTTPAddr,
+		Handler:           server.New(logger, []server.Checker{db.Checker{Pool: pool}, store}, a.modules...),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errCh := make(chan error, 1)

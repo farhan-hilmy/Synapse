@@ -41,7 +41,7 @@ func NewHandler(i ingester, conns connections, sealer *secrets.Sealer, auth func
 // around a maximum-size payload.
 const envelopeSlack = 16 << 10
 
-func (h *Handler) Register(mux *http.ServeMux) {
+func (h *Handler) Register(mux httpx.Router) {
 	mux.Handle("POST /v1/events", h.auth(httpx.Handle(h.postEvent)))
 	// Authenticated by the connection's own secret, not a project key.
 	mux.Handle("POST /v1/hooks/{connection_id}", httpx.Handle(h.postHook))

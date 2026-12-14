@@ -18,7 +18,7 @@ func NewHandler(repo *Repo, auth func(http.Handler) http.Handler) *Handler {
 	return &Handler{repo: repo, auth: auth}
 }
 
-func (h *Handler) Register(mux *http.ServeMux) {
+func (h *Handler) Register(mux httpx.Router) {
 	mux.Handle("POST /v1/deliveries/{id}/retry", h.auth(httpx.Handle(h.retry)))
 }
 

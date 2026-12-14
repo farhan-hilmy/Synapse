@@ -21,7 +21,7 @@ func NewHandler(s *Store, auth func(http.Handler) http.Handler) *Handler {
 	return &Handler{store: s, auth: auth}
 }
 
-func (h *Handler) Register(mux *http.ServeMux) {
+func (h *Handler) Register(mux httpx.Router) {
 	handle := func(pattern string, fn httpx.HandlerFunc) { mux.Handle(pattern, h.auth(httpx.Handle(fn))) }
 	handle("GET /v1/events", h.listEvents)
 	handle("GET /v1/events/{id}", h.getEvent)

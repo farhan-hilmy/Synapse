@@ -4,7 +4,7 @@
 
 Synapse is a central integration platform. An application connects once (webhook, HTTP push, or Synapse polling its API), and Synapse handles ingestion, routing, retries, monitoring, reports and artifact storage for it.
 
-The design is in [ARCHITECTURE.md](ARCHITECTURE.md).
+The design is in [ARCHITECTURE.md](ARCHITECTURE.md). The API reference is [api/openapi.yaml](api/openapi.yaml) (OpenAPI 3.1), also served at `GET /v1/openapi.yaml`.
 
 ## Status
 

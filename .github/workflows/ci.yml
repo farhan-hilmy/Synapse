@@ -32,6 +32,9 @@ jobs:
           go vet -tags e2e ./...
       - name: Unit tests
         run: go test -race -count=1 ./...
+      - name: OpenAPI spec is valid
+        # Settings in redocly.yaml. Route coverage is checked by cmd/synapse's TestSpecMatchesRoutes.
+        run: npx --yes @redocly/cli@1.34.0 lint api/openapi.yaml
 
   integration:
     name: Integration tests (Postgres + RustFS)
