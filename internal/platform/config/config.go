@@ -33,6 +33,12 @@ type S3 struct {
 	SecretKey string
 	Bucket    string
 	UseSSL    bool
+	Region    string // signing region; set so presigning never asks the server
+
+	// PublicEndpoint is the host:port that clients outside Synapse's network
+	// use, for presigned download URLs. Empty = same as Endpoint.
+	PublicEndpoint string
+	PublicUseSSL   bool
 }
 
 // Load reads and validates the configuration. getenv is os.Getenv in production.
@@ -51,6 +57,10 @@ func Load(getenv func(string) string) (Config, error) {
 			SecretKey: r.required("SYNAPSE_S3_SECRET_KEY"),
 			Bucket:    r.get("SYNAPSE_S3_BUCKET", "synapse-artifacts"),
 			UseSSL:    r.boolean("SYNAPSE_S3_USE_SSL", false),
+			Region:    r.get("SYNAPSE_S3_REGION", "us-east-1"),
+
+			PublicEndpoint: r.optionalHostPort("SYNAPSE_S3_PUBLIC_ENDPOINT"),
+			PublicUseSSL:   r.boolean("SYNAPSE_S3_PUBLIC_USE_SSL", false),
 		},
 		RunWorkers:       r.boolean("SYNAPSE_RUN_WORKERS", true),
 		DeliveryWorkers:  r.intRange("SYNAPSE_DELIVERY_WORKERS", 4, 0, 256),
@@ -143,9 +153,16 @@ func (r *reader) key32(key string) []byte {
 }
 
 func (r *reader) hostPort(key string) string {
-	v := r.required(key)
+	return r.checkHostPort(key, r.required(key))
+}
+
+func (r *reader) optionalHostPort(key string) string {
+	return r.checkHostPort(key, r.get(key, ""))
+}
+
+func (r *reader) checkHostPort(key, v string) string {
 	if strings.Contains(v, "://") {
-		r.fail("%s must be host:port without a scheme, got %q (use SYNAPSE_S3_USE_SSL for https)", key, v)
+		r.fail("%s must be host:port without a scheme, got %q (use the matching _USE_SSL setting for https)", key, v)
 	}
 	return v
 }

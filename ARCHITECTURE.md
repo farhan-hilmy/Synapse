@@ -525,7 +525,7 @@ When it succeeds, `artifact` is `{id, size_bytes, sha256, content_type}`.
 - `?mode=url`: `200 {"url": "…", "expires_at": "…"}`.
 - `?mode=stream`: streams the file through Synapse, for clients that can't reach object storage.
 - `409` if the export hasn't succeeded.
-- Presigned URLs use the host in `SYNAPSE_S3_ENDPOINT`, so clients must be able to reach it. Otherwise, use `?mode=stream`.
+- Presigned URLs are signed for `SYNAPSE_S3_PUBLIC_ENDPOINT` when it's set (the address clients outside Synapse's network use), otherwise for `SYNAPSE_S3_ENDPOINT`. Signing is local, so Synapse doesn't need to reach the public address. A client that can reach neither should use `?mode=stream`.
 
 ### 8.6 Service
 - `GET /healthz`: is the process alive.
@@ -563,6 +563,8 @@ How it works:
 | `SYNAPSE_ADMIN_TOKEN` | — | Admin API and dashboard login |
 | `SYNAPSE_MASTER_KEY` | — | base64 32-byte key used to seal connection secrets |
 | `SYNAPSE_S3_ENDPOINT` / `_ACCESS_KEY` / `_SECRET_KEY` / `_BUCKET` / `_USE_SSL` | — / — / — / `synapse-artifacts` / `false` | MinIO or RustFS |
+| `SYNAPSE_S3_PUBLIC_ENDPOINT` / `_PUBLIC_USE_SSL` | — / `false` | Host for presigned download URLs, when clients reach the storage at a different address |
+| `SYNAPSE_S3_REGION` | `us-east-1` | Signing region |
 | `SYNAPSE_DELIVERY_WORKERS` | `4` | Delivery concurrency; `0` turns the workers off on this instance |
 | `SYNAPSE_RUN_WORKERS` | `true` | Run the background loops (delivery, polling) in this process |
 | `SYNAPSE_BLOCK_PRIVATE_URLS` | `false` | SSRF guard for outgoing requests |

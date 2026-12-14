@@ -17,20 +17,40 @@ import (
 
 // Store is one bucket in S3-compatible storage.
 type Store struct {
-	client *minio.Client
-	bucket string
+	client    *minio.Client // what Synapse uses to reach the storage
+	presigner *minio.Client // signs download URLs for clients; the public endpoint when set
+	bucket    string
 }
 
-// New creates the client. It does not contact the server.
+// New creates the clients. It does not contact the server.
 func New(cfg config.S3) (*Store, error) {
-	client, err := minio.New(cfg.Endpoint, &minio.Options{
-		Creds:  credentials.NewStaticV4(cfg.AccessKey, cfg.SecretKey, ""),
-		Secure: cfg.UseSSL,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("object storage client: %w", err)
+	newClient := func(endpoint string, secure bool) (*minio.Client, error) {
+		c, err := minio.New(endpoint, &minio.Options{
+			Creds:  credentials.NewStaticV4(cfg.AccessKey, cfg.SecretKey, ""),
+			Secure: secure,
+			// A known region means presigning is pure computation: no request
+			// to find the bucket's region, so the public endpoint never has to
+			// be reachable from Synapse.
+			Region: cfg.Region,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("object storage client for %s: %w", endpoint, err)
+		}
+		return c, nil
 	}
-	return &Store{client: client, bucket: cfg.Bucket}, nil
+	client, err := newClient(cfg.Endpoint, cfg.UseSSL)
+	if err != nil {
+		return nil, err
+	}
+	presigner := client
+	if cfg.PublicEndpoint != "" {
+		// The signature covers the host, so links must be signed for the
+		// public host itself; rewriting the host afterwards would break them.
+		if presigner, err = newClient(cfg.PublicEndpoint, cfg.PublicUseSSL); err != nil {
+			return nil, err
+		}
+	}
+	return &Store{client: client, presigner: presigner, bucket: cfg.Bucket}, nil
 }
 
 // EnsureBucket creates the bucket if it doesn't exist.
@@ -58,7 +78,7 @@ func (s *Store) Upload(ctx context.Context, key, path, contentType string) error
 func (s *Store) PresignGet(ctx context.Context, key string, expiry time.Duration, filename string) (*url.URL, error) {
 	params := url.Values{}
 	params.Set("response-content-disposition", `attachment; filename="`+filename+`"`)
-	return s.client.PresignedGetObject(ctx, s.bucket, key, expiry, params)
+	return s.presigner.PresignedGetObject(ctx, s.bucket, key, expiry, params)
 }
 
 // Open streams key's content. The caller closes it.

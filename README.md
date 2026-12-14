@@ -46,7 +46,7 @@ The `Dockerfile` builds one static binary on a distroless base, running as a non
 podman compose -f deploy/compose.yaml --profile app up -d --build   # Synapse on :8080
 ```
 
-The `app` profile uses the development admin token and master key from `.env.example`. Set `SYNAPSE_ADMIN_TOKEN` and `SYNAPSE_MASTER_KEY` in your environment to override them. Inside compose, presigned download URLs point at `rustfs:9000`, which only the containers can reach, so download with `?mode=stream` from outside.
+The `app` profile uses the development admin token and master key from `.env.example`. Set `SYNAPSE_ADMIN_TOKEN` and `SYNAPSE_MASTER_KEY` in your environment to override them. Download links are signed for `localhost:59000`, the port RustFS publishes on the host, so they work from outside compose (on Podman with WSL, set `SYNAPSE_S3_PUBLIC_ENDPOINT` to the Podman VM's IP and port).
 
 ## Continuous integration
 
@@ -67,6 +67,9 @@ The `app` profile uses the development admin token and master key from `.env.exa
 | `SYNAPSE_S3_ACCESS_KEY` / `SYNAPSE_S3_SECRET_KEY` | required | Storage credentials |
 | `SYNAPSE_S3_BUCKET` | `synapse-artifacts` | Bucket for artifacts; created on start if missing |
 | `SYNAPSE_S3_USE_SSL` | `false` | Use HTTPS for the storage |
+| `SYNAPSE_S3_PUBLIC_ENDPOINT` | — | `host:port` clients use for download links, if different from `SYNAPSE_S3_ENDPOINT` |
+| `SYNAPSE_S3_PUBLIC_USE_SSL` | `false` | Use HTTPS in download links |
+| `SYNAPSE_S3_REGION` | `us-east-1` | Signing region |
 | `SYNAPSE_RUN_WORKERS` | `true` | Run the background loops (delivery, polling) in this process |
 | `SYNAPSE_DELIVERY_WORKERS` | `4` | Concurrent deliveries in this process; `0` turns delivery off here |
 | `SYNAPSE_BLOCK_PRIVATE_URLS` | `false` | Refuse outgoing requests to private addresses (SSRF guard); keep `false` for local destinations such as Entropy |
