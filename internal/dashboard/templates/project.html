@@ -32,6 +32,7 @@
     {{with .Health.Deliveries}}<div class="meta">{{.Succeeded}} delivered · {{.Retried}} retried · {{.Dead}} dead · p95 {{ms .P95MS}}</div>{{end}}
     {{if and (not .Health.Polls) .Health.Events}}<div class="meta">{{.Health.Events.Received}} events in 1h</div>{{end}}
     {{with .Health.LastError}}<div class="meta error" title="{{.Message}}">{{truncate .Message 120}}</div>{{end}}
+    {{with .Health.LastWarning}}<div class="meta s-degraded" title="{{.Message}}">⚠ {{truncate .Message 120}}</div>{{end}}
   </div>
 {{end}}
 </div>

@@ -194,6 +194,7 @@ type Health struct {
 	Status        string          `json:"status"` // healthy, degraded, down, unknown
 	LastSuccessAt *time.Time      `json:"last_success_at"`
 	LastError     *LastError      `json:"last_error"`
+	LastWarning   *LastError      `json:"last_warning"` // poll_http: the latest "may have missed items" warning
 	Window        string          `json:"window"`
 	Events        *EventStats     `json:"events"`     // inbound connections
 	Polls         *PollStats      `json:"polls"`      // poll_http
@@ -213,6 +214,7 @@ type EventStats struct {
 type PollStats struct {
 	Total    int      `json:"total"`
 	Failed   int      `json:"failed"`
+	Warned   int      `json:"warned"` // polls that may have missed items
 	ItemsNew int      `json:"items_new"`
 	P50MS    *float64 `json:"p50_ms"`
 	P95MS    *float64 `json:"p95_ms"`
@@ -279,15 +281,28 @@ type activity struct {
 func (s *Store) pollHealth(ctx context.Context, h *Health, id uuid.UUID, since time.Time) (activity, error) {
 	h.Polls = &PollStats{}
 	if err := s.pool.QueryRow(ctx, `
-		SELECT count(*), count(*) FILTER (WHERE error IS NOT NULL), coalesce(sum(items_new), 0),
+		SELECT count(*), count(*) FILTER (WHERE error IS NOT NULL), count(*) FILTER (WHERE warning IS NOT NULL),
+		       coalesce(sum(items_new), 0),
 		       percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms),
 		       percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)
 		FROM ops.poll_runs WHERE connection_id = $1 AND started_at >= $2`, id, since).
-		Scan(&h.Polls.Total, &h.Polls.Failed, &h.Polls.ItemsNew, &h.Polls.P50MS, &h.Polls.P95MS); err != nil {
+		Scan(&h.Polls.Total, &h.Polls.Failed, &h.Polls.Warned, &h.Polls.ItemsNew, &h.Polls.P50MS, &h.Polls.P95MS); err != nil {
 		return activity{}, err
 	}
+	// A warning (items may have been missed) is shown, but isn't a failure:
+	// the poll itself worked, so it doesn't change the status.
+	var warnAt *time.Time
+	var warnMsg *string
+	err := s.pool.QueryRow(ctx, `
+		SELECT started_at, warning FROM ops.poll_runs
+		WHERE connection_id = $1 AND warning IS NOT NULL ORDER BY started_at DESC LIMIT 1`, id).Scan(&warnAt, &warnMsg)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return activity{}, err
+	}
+	if warnAt != nil && warnMsg != nil {
+		h.LastWarning = &LastError{At: *warnAt, Message: *warnMsg}
+	}
 	a := activity{inWindow: h.Polls.Total, failedInWindow: h.Polls.Failed}
-	var err error
 	if a.recentFailed, err = s.recent(ctx, `
 		SELECT error IS NOT NULL FROM ops.poll_runs WHERE connection_id = $1 ORDER BY started_at DESC LIMIT $2`, id); err != nil {
 		return activity{}, err

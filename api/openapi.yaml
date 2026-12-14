@@ -789,6 +789,20 @@ components:
         event_type: { type: string }
         interval_sec: { type: integer, minimum: 5, maximum: 3600, default: 30 }
         timeout_sec: { type: integer, minimum: 1, maximum: 60, default: 10 }
+        pagination: { $ref: "#/components/schemas/Pagination" }
+    Pagination:
+      type: object
+      description: >-
+        Follow list_url beyond its first response. The poll stops at the first page
+        with no new ready items (lists are expected newest first), or after max_pages.
+      required: [type]
+      additionalProperties: false
+      properties:
+        type: { type: string, enum: [cursor, page] }
+        param: { type: string, description: "The query parameter to send; default cursor or page." }
+        cursor_path: { type: string, description: "cursor only: where the next cursor is in the response, e.g. next_cursor." }
+        start: { type: integer, minimum: 0, default: 1, description: "page only: the first page number." }
+        max_pages: { type: integer, minimum: 1, maximum: 100, default: 10 }
     HTTPOutConfig:
       type: object
       required: [url]
@@ -926,7 +940,7 @@ components:
 
     PollRun:
       type: object
-      required: [id, connection_id, trigger, started_at, duration_ms, items_seen, items_ready, items_new, error]
+      required: [id, connection_id, trigger, started_at, duration_ms, items_seen, items_ready, items_new, error, warning]
       properties:
         id: { type: integer }
         connection_id: { type: string, format: uuid }
@@ -937,16 +951,26 @@ components:
         items_ready: { type: integer }
         items_new: { type: integer }
         error: { type: [string, "null"] }
+        warning: { type: [string, "null"], description: "The poll worked but may have missed items in a busy list. Not a failure." }
 
     Health:
       type: object
-      required: [connection_id, kind, status, last_success_at, last_error, window, events, polls, deliveries]
+      required: [connection_id, kind, status, last_success_at, last_error, last_warning, window, events, polls, deliveries]
       properties:
         connection_id: { type: string, format: uuid }
         kind: { $ref: "#/components/schemas/ConnectionKind" }
         status: { type: string, enum: [healthy, degraded, down, unknown] }
         last_success_at: { type: [string, "null"], format: date-time }
         last_error:
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [at, message]
+              properties:
+                at: { type: string, format: date-time }
+                message: { type: string }
+        last_warning:
+          description: "poll_http: the latest warning that items may have been missed. It doesn't change the status."
           oneOf:
             - type: "null"
             - type: object
@@ -971,6 +995,7 @@ components:
               properties:
                 total: { type: integer }
                 failed: { type: integer }
+                warned: { type: integer }
                 items_new: { type: integer }
                 p50_ms: { type: [number, "null"] }
                 p95_ms: { type: [number, "null"] }
