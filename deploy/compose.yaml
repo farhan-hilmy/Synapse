@@ -1,7 +1,26 @@
-# Local dependencies for Synapse: Postgres and RustFS (S3-compatible).
-#   podman compose -f deploy/compose.yaml up -d
+# Synapse's dependencies, Postgres and RustFS (S3-compatible), and optionally Synapse itself.
+#   podman compose -f deploy/compose.yaml up -d                   # dependencies only, for `go run`
+#   podman compose -f deploy/compose.yaml --profile app up -d     # plus Synapse, built from the Dockerfile
 # Host ports are offset (55432, 59000/59001) to avoid clashing with local installs.
 services:
+  synapse:
+    profiles: [app]
+    build: { context: .., dockerfile: Dockerfile }
+    environment:
+      SYNAPSE_DATABASE_URL: postgres://synapse:synapse@postgres:5432/synapse?sslmode=disable
+      SYNAPSE_S3_ENDPOINT: rustfs:9000
+      SYNAPSE_S3_ACCESS_KEY: synapse
+      SYNAPSE_S3_SECRET_KEY: synapse-secret
+      # Development defaults, matching .env.example. Set real values in the environment for anything else.
+      SYNAPSE_ADMIN_TOKEN: ${SYNAPSE_ADMIN_TOKEN:-dev-admin-token-change-me-0123456789}
+      SYNAPSE_MASTER_KEY: ${SYNAPSE_MASTER_KEY:-ZGV2LW1hc3Rlci1rZXktY2hhbmdlLW1lLTAxMjM0NTY=}
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres: { condition: service_healthy }
+      rustfs: { condition: service_started }
+    restart: unless-stopped
+
   postgres:
     image: docker.io/library/postgres:16-alpine
     environment:
