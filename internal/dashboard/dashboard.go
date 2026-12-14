@@ -63,7 +63,7 @@ func New(svc Services, adminToken string) (*Handler, error) {
 	return &Handler{svc: svc, sessions: newSessions(adminToken), pages: pages, now: time.Now}, nil
 }
 
-func (h *Handler) Register(mux *http.ServeMux) {
+func (h *Handler) Register(mux httpx.Router) {
 	static, _ := fs.Sub(staticFS, "static")
 	mux.Handle("GET /ui/static/", secure(http.StripPrefix("/ui/static/", http.FileServerFS(static))))
 	mux.Handle("GET /ui/login", secure(http.HandlerFunc(h.loginPage)))

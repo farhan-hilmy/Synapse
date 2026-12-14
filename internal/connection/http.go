@@ -38,7 +38,7 @@ func NewHandler(s store, sealer *secrets.Sealer, auth func(http.Handler) http.Ha
 
 const maxBody = 64 << 10
 
-func (h *Handler) Register(mux *http.ServeMux) {
+func (h *Handler) Register(mux httpx.Router) {
 	handle := func(pattern string, fn httpx.HandlerFunc) { mux.Handle(pattern, h.auth(httpx.Handle(fn))) }
 	handle("POST /v1/connections", h.create)
 	handle("GET /v1/connections", h.list)

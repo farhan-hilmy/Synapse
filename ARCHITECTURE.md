@@ -373,6 +373,13 @@ Synapse-Signature: t=1764480000,v1=<hex hmac_sha256(signing_key, "<t>.<body>")> 
 
 The base path is `/v1`. Requests and responses are JSON.
 
+**Reference:** [`api/openapi.yaml`](api/openapi.yaml) (OpenAPI 3.1) is the exact contract for every endpoint: parameters, bodies, responses, errors and authentication. Synapse serves it at `GET /v1/openapi.yaml`. Three checks keep it honest:
+- A test fails if a route is served but missing from the spec, or the other way round.
+- CI lints the spec with Redocly.
+- An integration test sends the spec's examples to the real API.
+
+This section is the overview.
+
 **Authentication**
 - Admin endpoints use `Authorization: Bearer $SYNAPSE_ADMIN_TOKEN`.
 - Every other endpoint uses `Authorization: Bearer <project API key>`. The project comes from the key.

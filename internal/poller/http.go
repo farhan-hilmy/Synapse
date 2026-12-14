@@ -18,7 +18,7 @@ func NewHandler(p *Poller, auth func(http.Handler) http.Handler) *Handler {
 	return &Handler{poller: p, auth: auth}
 }
 
-func (h *Handler) Register(mux *http.ServeMux) {
+func (h *Handler) Register(mux httpx.Router) {
 	mux.Handle("POST /v1/connections/{id}/poll", h.auth(httpx.Handle(h.pollNow)))
 }
 

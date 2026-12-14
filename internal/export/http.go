@@ -34,7 +34,7 @@ func NewHandler(repo *Repo, store Storage, maxRows int, auth func(http.Handler) 
 	return &Handler{repo: repo, store: store, maxRows: maxRows, auth: auth}
 }
 
-func (h *Handler) Register(mux *http.ServeMux) {
+func (h *Handler) Register(mux httpx.Router) {
 	handle := func(pattern string, fn httpx.HandlerFunc) { mux.Handle(pattern, h.auth(httpx.Handle(fn))) }
 	handle("POST /v1/exports", h.create)
 	handle("GET /v1/exports", h.list)
