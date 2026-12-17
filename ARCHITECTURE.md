@@ -49,7 +49,7 @@ Events sent directly through `POST /v1/events` have no source connection. They b
 ## 4. Module layout
 
 ```
-cmd/synapse/main.go                 serve | migrate
+cmd/synapse/main.go                 serve | migrate | mcp
 internal/
   project/      projects, API keys, auth middleware (project from key)
   connection/   CRUD, per-kind config validation, sealed secrets
@@ -61,6 +61,8 @@ internal/
   monitor/      event timeline, connection health, summary report
   export/       export jobs, CSV/JSON writers, artifact upload, download
   dashboard/    read-only HTML pages
+  client/       Go client for the project API (used by mcpserver)
+  mcpserver/    MCP tools over the project API; no database access, only HTTP
   platform/     db (pgx + migrations), crypto (AES-GCM, HMAC), objstore (minio-go), httpx (errors, JSON, pagination), config
 migrations/     0001_init.sql, ...
 deploy/         compose.yaml (postgres + minio) for local dev

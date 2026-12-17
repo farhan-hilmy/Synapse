@@ -81,5 +81,6 @@ The timeline shows the delivery to `test-destination` and every attempt, with it
 
 - The dashboard is at [localhost:8080/ui](http://localhost:8080/ui); sign in with the admin token.
 - The API spec is at `localhost:8080/v1/openapi.yaml`, and in the [API reference](api.md).
+- To let an AI agent such as Claude Code look at the project, see [Use with AI agents](ai-agents.md).
 
 Next, read [Concepts](concepts.md), then [Connections](connections.md) to connect a real application.

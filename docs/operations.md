@@ -5,7 +5,10 @@
 ```sh
 synapse serve     # the HTTP API, dashboard and background work; applies pending migrations first
 synapse migrate   # apply pending migrations and exit (needs only SYNAPSE_DATABASE_URL)
+synapse mcp       # an MCP server over stdio for AI agents (needs SYNAPSE_URL and SYNAPSE_API_KEY)
 ```
+
+`synapse mcp` is described in [Use with AI agents](ai-agents.md).
 
 `GET /healthz` answers while the process is alive. `GET /readyz` also checks Postgres and object storage, and answers `503` naming whichever is down.
 

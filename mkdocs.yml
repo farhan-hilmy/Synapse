@@ -14,6 +14,7 @@ nav:
       - Routes and delivery: delivery.md
       - Monitoring: monitoring.md
       - Exports: exports.md
+      - Use with AI agents: ai-agents.md
   - Operations:
       - Configuration: configuration.md
       - Running Synapse: operations.md

@@ -2,6 +2,7 @@
 //
 //	synapse serve     run the HTTP API (applies pending migrations first)
 //	synapse migrate   apply pending migrations and exit
+//	synapse mcp       serve a project's API as MCP tools over stdio
 package main
 
 import (
@@ -34,16 +35,24 @@ const usage = `usage: synapse <command>
 
 commands:
   serve     run the HTTP API (applies pending migrations first)
-  migrate   apply pending migrations and exit`
+  migrate   apply pending migrations and exit
+  mcp       serve a project's API as MCP tools over stdio
+            (needs SYNAPSE_URL and SYNAPSE_API_KEY; add --allow-writes
+            for the tools that change something)`
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	slog.SetDefault(logger)
-
-	if len(os.Args) != 2 {
+	if len(os.Args) < 2 || (os.Args[1] != "mcp" && len(os.Args) != 2) {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
 	}
+	// stdout carries the protocol in mcp mode, so logs go to stderr there.
+	logOut := os.Stdout
+	if os.Args[1] == "mcp" {
+		logOut = os.Stderr
+	}
+	logger := slog.New(slog.NewJSONHandler(logOut, nil))
+	slog.SetDefault(logger)
+
 	if err := config.LoadDotEnv(".env"); err != nil {
 		logger.Error("read .env", "error", err)
 		os.Exit(1)
@@ -58,6 +67,8 @@ func main() {
 		err = serve(ctx, logger)
 	case "migrate":
 		err = migrate(ctx, logger)
+	case "mcp":
+		err = runMCP(ctx, logger, os.Args[2:])
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
