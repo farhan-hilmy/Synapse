@@ -96,16 +96,40 @@ func TestVerifyWebhookToken(t *testing.T) {
 
 func TestWebhookEventType(t *testing.T) {
 	doc := map[string]any{"type": "order.created", "n": 1.0}
-	if got, _ := webhookEventType(connection.WebhookInConfig{EventType: "fixed.type"}, doc); got != "fixed.type" {
-		t.Errorf("fixed type: %q", got)
+	r := httptest.NewRequest("POST", "/", nil)
+	r.Header.Set("X-GitHub-Event", "pull_request")
+	r.Header.Set("X-Bad", "Not Valid")
+
+	cases := []struct {
+		name string
+		cfg  connection.WebhookInConfig
+		want string
+	}{
+		{"fixed", connection.WebhookInConfig{EventType: "fixed.type"}, "fixed.type"},
+		{"from body", connection.WebhookInConfig{EventTypePath: "type"}, "order.created"},
+		{"from body with prefix", connection.WebhookInConfig{EventTypePath: "type", EventTypePrefix: "shop."}, "shop.order.created"},
+		{"from header", connection.WebhookInConfig{EventTypeHeader: "X-GitHub-Event"}, "pull_request"},
+		{"from header with prefix", connection.WebhookInConfig{EventTypeHeader: "X-GitHub-Event", EventTypePrefix: "github."}, "github.pull_request"},
 	}
-	if got, _ := webhookEventType(connection.WebhookInConfig{EventTypePath: "type"}, doc); got != "order.created" {
-		t.Errorf("type from body: %q", got)
+	for _, tc := range cases {
+		if got, err := webhookEventType(tc.cfg, r, doc); got != tc.want || err != nil {
+			t.Errorf("%s: got %q, %v; want %q", tc.name, got, err, tc.want)
+		}
 	}
-	for _, path := range []string{"missing", "n"} {
-		_, err := webhookEventType(connection.WebhookInConfig{EventTypePath: path}, doc)
-		if ie, ok := errors.AsType[*InvalidError](err); !ok || ie.Field != "body."+path {
-			t.Errorf("path %q: err = %v", path, err)
+
+	bad := []struct {
+		cfg   connection.WebhookInConfig
+		field string
+	}{
+		{connection.WebhookInConfig{EventTypePath: "missing"}, "body.missing"},
+		{connection.WebhookInConfig{EventTypePath: "n"}, "body.n"},
+		{connection.WebhookInConfig{EventTypeHeader: "X-Missing"}, "header.X-Missing"},
+		{connection.WebhookInConfig{EventTypeHeader: "X-Bad"}, "header.X-Bad"},
+	}
+	for _, tc := range bad {
+		_, err := webhookEventType(tc.cfg, r, doc)
+		if ie, ok := errors.AsType[*InvalidError](err); !ok || ie.Field != tc.field {
+			t.Errorf("%+v: err = %v, want field %s", tc.cfg, err, tc.field)
 		}
 	}
 }
@@ -118,21 +142,24 @@ func TestWebhookIdempotencyKey(t *testing.T) {
 	sum := sha256.Sum256(body)
 
 	cases := []struct {
-		name, path, header, want string
+		name, path, configured, header, want string
 	}{
-		{"from body", "id", "hdr", prefix + "evt_1"},
-		{"number from body", "n", "", prefix + "42"},
-		{"path missing → header", "missing", "hdr", prefix + "hdr"},
-		{"header", "", "hdr", prefix + "hdr"},
-		{"body hash", "", "", prefix + "sha256:" + hex.EncodeToString(sum[:])},
+		{"from body", "id", "", "hdr", prefix + "evt_1"},
+		{"number from body", "n", "", "", prefix + "42"},
+		{"path missing → header", "missing", "", "hdr", prefix + "hdr"},
+		{"Idempotency-Key header", "", "", "hdr", prefix + "hdr"},
+		{"configured header beats Idempotency-Key", "", "X-GitHub-Delivery", "hdr", prefix + "gh-delivery-1"},
+		{"configured header missing → Idempotency-Key", "", "X-Missing", "hdr", prefix + "hdr"},
+		{"body hash", "", "", "", prefix + "sha256:" + hex.EncodeToString(sum[:])},
 	}
 	for _, tc := range cases {
 		r := httptest.NewRequest("POST", "/", nil)
+		r.Header.Set("X-GitHub-Delivery", "gh-delivery-1")
 		if tc.header != "" {
 			r.Header.Set("Idempotency-Key", tc.header)
 		}
-		got := webhookIdempotencyKey(c, connection.WebhookInConfig{IdempotencyPath: tc.path}, r, doc, body)
-		if got != tc.want {
+		cfg := connection.WebhookInConfig{IdempotencyPath: tc.path, IdempotencyHeader: tc.configured}
+		if got := webhookIdempotencyKey(c, cfg, r, doc, body); got != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
 	}

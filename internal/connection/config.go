@@ -31,11 +31,14 @@ func fieldErr(field, format string, a ...any) *FieldError {
 
 // WebhookInConfig: §7.1.
 type WebhookInConfig struct {
-	Auth            string `json:"auth"`                       // "hmac_sha256" or "token"
-	SignatureHeader string `json:"signature_header,omitempty"` // hmac only; default X-Signature
-	EventType       string `json:"event_type,omitempty"`       // fixed type, or…
-	EventTypePath   string `json:"event_type_path,omitempty"`  // …read it from the body
-	IdempotencyPath string `json:"idempotency_path,omitempty"` // optional
+	Auth              string `json:"auth"`                         // "hmac_sha256" or "token"
+	SignatureHeader   string `json:"signature_header,omitempty"`   // hmac only; default X-Signature
+	EventType         string `json:"event_type,omitempty"`         // fixed type, or…
+	EventTypePath     string `json:"event_type_path,omitempty"`    // …read it from the body, or…
+	EventTypeHeader   string `json:"event_type_header,omitempty"`  // …from a header (e.g. X-GitHub-Event)
+	EventTypePrefix   string `json:"event_type_prefix,omitempty"`  // put before a type read from body or header, e.g. "github."
+	IdempotencyPath   string `json:"idempotency_path,omitempty"`   // optional: a body path, or…
+	IdempotencyHeader string `json:"idempotency_header,omitempty"` // …a header (e.g. X-GitHub-Delivery)
 }
 
 type WebhookInSecret struct {
@@ -212,22 +215,45 @@ func (c *WebhookInConfig) normalize() *FieldError {
 	default:
 		return fieldErr("config.auth", "must be hmac_sha256 or token")
 	}
-	switch {
-	case c.EventType != "" && c.EventTypePath != "":
-		return fieldErr("config.event_type", "set event_type or event_type_path, not both")
-	case c.EventType == "" && c.EventTypePath == "":
-		return fieldErr("config.event_type", "set event_type or event_type_path")
-	case c.EventType != "" && !ValidEventType(c.EventType):
+	sources := 0
+	for _, v := range []string{c.EventType, c.EventTypePath, c.EventTypeHeader} {
+		if v != "" {
+			sources++
+		}
+	}
+	if sources != 1 {
+		return fieldErr("config.event_type", "set exactly one of event_type, event_type_path or event_type_header")
+	}
+	if c.EventType != "" && !ValidEventType(c.EventType) {
 		return fieldErr("config.event_type", "%s", EventTypeRule)
 	}
 	if c.EventTypePath != "" && !validPath(c.EventTypePath) {
 		return fieldErr("config.event_type_path", "must be a dotted path such as type")
 	}
+	if c.EventTypeHeader != "" && !httpguts.ValidHeaderFieldName(c.EventTypeHeader) {
+		return fieldErr("config.event_type_header", "is not a valid header name")
+	}
+	if c.EventTypePrefix != "" {
+		if c.EventType != "" {
+			return fieldErr("config.event_type_prefix", "only applies to a type read from the body or a header")
+		}
+		if !eventTypePrefix.MatchString(c.EventTypePrefix) {
+			return fieldErr("config.event_type_prefix", "must be 1–64 characters: lowercase letters, digits, dots, dashes and underscores, starting with a letter or digit")
+		}
+	}
+	if c.IdempotencyPath != "" && c.IdempotencyHeader != "" {
+		return fieldErr("config.idempotency_path", "set idempotency_path or idempotency_header, not both")
+	}
 	if c.IdempotencyPath != "" && !validPath(c.IdempotencyPath) {
 		return fieldErr("config.idempotency_path", "must be a dotted path such as id")
 	}
+	if c.IdempotencyHeader != "" && !httpguts.ValidHeaderFieldName(c.IdempotencyHeader) {
+		return fieldErr("config.idempotency_header", "is not a valid header name")
+	}
 	return nil
 }
+
+var eventTypePrefix = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
 func (c *PollHTTPConfig) normalize() *FieldError {
 	if err := validateURL("config.list_url", c.ListURL); err != nil {

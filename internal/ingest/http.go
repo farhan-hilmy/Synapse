@@ -127,7 +127,7 @@ func (h *Handler) postHook(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return apiError(err)
 	}
-	eventType, err := webhookEventType(cfg, doc)
+	eventType, err := webhookEventType(cfg, r, doc)
 	if err != nil {
 		return apiError(err)
 	}
