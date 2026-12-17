@@ -321,8 +321,11 @@ Secrets are sent once, are sealed with AES-256-GCM (key in `SYNAPSE_MASTER_KEY`)
     "auth": "hmac_sha256",                 // or "token"
     "signature_header": "X-Signature",     // hmac: hex(hmac_sha256(secret, raw body)), optional "sha256=" prefix
     "event_type": "app.thing.happened",    // a fixed type, or…
-    "event_type_path": "type",             // …read the type from the body (one of the two)
-    "idempotency_path": "id"               // optional; otherwise the Idempotency-Key header; otherwise sha256(body)
+    "event_type_path": "type",             // …read it from the body, or
+    "event_type_header": "X-GitHub-Event", // …from a header (set exactly one of the three)
+    "event_type_prefix": "github.",        // optional, before a type read from the body or a header
+    "idempotency_path": "id"               // optional, or idempotency_header (e.g. X-GitHub-Delivery);
+                                           // otherwise the Idempotency-Key header; otherwise sha256(body)
   },
   "secret": { "key": "…" }                 // hmac key, or the bearer token when auth = "token"
 }
@@ -452,8 +455,8 @@ Idempotency-Key: run-42        (optional; recommended)
   - `token`: `Authorization: Bearer <key>`.
   - A bad signature or token returns `401`.
 - The whole body is the payload and must be a JSON object of at most 1 MiB.
-- The event type comes from `event_type`, or from the body at `event_type_path`. A missing or invalid value returns `422` naming the field, e.g. `body.type`.
-- The idempotency key comes from the body at `idempotency_path`, then the `Idempotency-Key` header, then the body's SHA-256. It is prefixed with the connection id, so two sources can't collide.
+- The event type comes from `event_type`, from the body at `event_type_path`, or from the `event_type_header` header, optionally with `event_type_prefix` in front (GitHub: `X-GitHub-Event` with `github.` gives `github.push`). A missing or invalid value returns `422` naming the field, e.g. `body.type` or `header.X-GitHub-Event`.
+- The idempotency key comes from the body at `idempotency_path` or the `idempotency_header` header (GitHub: `X-GitHub-Delivery`, which redeliveries reuse), then the `Idempotency-Key` header, then the body's SHA-256. It is prefixed with the connection id, so two sources can't collide.
 - An unknown or disabled connection, or one that isn't `webhook_in`, returns `404`.
 
 ### 8.4 Monitoring
@@ -619,6 +622,11 @@ Entropy exposes `GET /api/runs` (the latest runs, newest first) and `GET /api/ru
 - Stopping the object storage fails an export with `object storage unavailable: … (after 3 attempts)`.
 
 `examples/entropy/README.md` explains how to run it.
+
+**A second example: GitHub webhooks** (`examples/github/`). It covers the `webhook_in` path with a real application:
+- GitHub signs each delivery with `X-Hub-Signature-256` and sends the event type in `X-GitHub-Event`. Synapse reads these with `event_type_header` and `event_type_prefix`, so a push becomes `github.push`.
+- GitHub's `X-GitHub-Delivery` header is read with `idempotency_header`, so a redelivery is detected as a duplicate.
+- Only `POST /v1/hooks/{id}` should be reachable from the internet.
 
 ## 13. Out of scope for the MVP
 

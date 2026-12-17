@@ -81,7 +81,9 @@ func TestSpecExamplesWork(t *testing.T) {
 	a.startWorkers()
 	ev := a.must(a.do("POST", "/v1/events", key, requestExample(t, doc, "/v1/events", "post", "orderCreated")), 202)
 	eventID := ev.str("event_id")
-	eventually(t, "delivery attempted", func() bool { return a.eventStatus(eventID) == "failed" })
+	// The example's destination may or may not answer; either way the delivery
+	// ends after its one attempt, with an attempt to compare.
+	eventually(t, "delivery attempted", func() bool { return a.eventStatus(eventID) != "pending" })
 
 	// Reading the timeline: same fields as the spec's example, at every level.
 	tl := a.must(a.do("GET", "/v1/events/"+eventID, key, ""), 200)

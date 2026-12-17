@@ -773,9 +773,12 @@ components:
       properties:
         auth: { type: string, enum: [hmac_sha256, token] }
         signature_header: { type: string, default: X-Signature }
-        event_type: { type: string }
-        event_type_path: { type: string }
-        idempotency_path: { type: string }
+        event_type: { type: string, description: "A fixed type. Set exactly one of event_type, event_type_path or event_type_header." }
+        event_type_path: { type: string, description: "Read the type from the body at this dotted path." }
+        event_type_header: { type: string, description: "Read the type from this header, e.g. X-GitHub-Event." }
+        event_type_prefix: { type: string, description: "Put before a type read from the body or a header, e.g. github." }
+        idempotency_path: { type: string, description: "Read the idempotency key from the body. Not with idempotency_header." }
+        idempotency_header: { type: string, description: "Read the idempotency key from this header, e.g. X-GitHub-Delivery." }
     PollHTTPConfig:
       type: object
       required: [list_url, id_path, event_type]

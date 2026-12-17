@@ -39,23 +39,33 @@ func verifyWebhook(cfg connection.WebhookInConfig, key string, r *http.Request, 
 	return false
 }
 
-// webhookEventType reads the type from config, or from the body at event_type_path.
-func webhookEventType(cfg connection.WebhookInConfig, doc map[string]any) (string, error) {
+// webhookEventType reads the type from config, the body at event_type_path, or
+// the event_type_header header; a type read from the body or a header gets
+// event_type_prefix in front.
+func webhookEventType(cfg connection.WebhookInConfig, r *http.Request, doc map[string]any) (string, error) {
 	if cfg.EventType != "" {
 		return cfg.EventType, nil
 	}
-	v, ok := filter.Lookup(doc, cfg.EventTypePath)
-	s, isString := v.(string)
-	if !ok || !isString || !connection.ValidEventType(s) {
-		return "", &InvalidError{Field: "body." + cfg.EventTypePath,
-			Message: fmt.Sprintf("must be the event type: a string that %s", connection.EventTypeRule)}
+	var s, field string
+	if cfg.EventTypeHeader != "" {
+		s, field = strings.TrimSpace(r.Header.Get(cfg.EventTypeHeader)), "header."+cfg.EventTypeHeader
+	} else {
+		v, _ := filter.Lookup(doc, cfg.EventTypePath)
+		s, _ = v.(string)
+		field = "body." + cfg.EventTypePath
 	}
-	return s, nil
+	t := cfg.EventTypePrefix + s
+	if s == "" || !connection.ValidEventType(t) {
+		return "", &InvalidError{Field: field,
+			Message: fmt.Sprintf("must give the event type: with the prefix %q it must be a string that %s", cfg.EventTypePrefix, connection.EventTypeRule)}
+	}
+	return t, nil
 }
 
 // webhookIdempotencyKey picks the key from the body (idempotency_path), the
-// Idempotency-Key header, or the body's SHA-256, in that order. It is
-// prefixed with the connection id so keys from different sources can't collide.
+// configured idempotency_header, the Idempotency-Key header, or the body's
+// SHA-256, in that order. It is prefixed with the connection id so keys from
+// different sources can't collide.
 func webhookIdempotencyKey(c connection.Connection, cfg connection.WebhookInConfig, r *http.Request, doc map[string]any, body []byte) string {
 	if cfg.IdempotencyPath != "" {
 		if v, ok := filter.Lookup(doc, cfg.IdempotencyPath); ok {
@@ -67,6 +77,11 @@ func webhookIdempotencyKey(c connection.Connection, cfg connection.WebhookInConf
 			case float64:
 				return c.ID.String() + ":" + strconv.FormatFloat(v, 'f', -1, 64)
 			}
+		}
+	}
+	if cfg.IdempotencyHeader != "" {
+		if h := strings.TrimSpace(r.Header.Get(cfg.IdempotencyHeader)); h != "" {
+			return c.ID.String() + ":" + h
 		}
 	}
 	if h := strings.TrimSpace(r.Header.Get("Idempotency-Key")); h != "" {
