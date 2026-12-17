@@ -1,0 +1,3 @@
+# What the docs site is built with (see .github/workflows/docs.yml).
+# Preview locally: make docs   (or: pip install -r docs/requirements.txt && mkdocs serve)
+mkdocs-material==9.8.2

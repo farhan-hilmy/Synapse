@@ -3,3 +3,5 @@ internal-notes/
 /synapse
 /synapse.exe
 coverage.out
+docs/reference/
+site/

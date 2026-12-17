@@ -1,0 +1,38 @@
+# Configuration
+
+Synapse is configured with environment variables. For local development, a `.env` file in the working directory is read too, and variables already set in the environment win. Synapse refuses to start when a required variable is missing or invalid, and lists every problem at once.
+
+## Core
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `SYNAPSE_HTTP_ADDR` | `:8080` | Listen address |
+| `SYNAPSE_DATABASE_URL` | required | Postgres URL (`postgres://…`). Migrations are applied on start. |
+| `SYNAPSE_ADMIN_TOKEN` | required | Bearer token for `/v1/admin/*` and the dashboard; at least 32 characters |
+| `SYNAPSE_MASTER_KEY` | required | 32 bytes, base64 (`openssl rand -base64 32`). Encrypts connection secrets: keep it safe and don't change it, or stored secrets can't be opened. |
+
+## Object storage
+
+Any S3-compatible server: RustFS (as in the compose file) or MinIO.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `SYNAPSE_S3_ENDPOINT` | required | `host:port` Synapse uses to reach the storage, without a scheme |
+| `SYNAPSE_S3_ACCESS_KEY` / `SYNAPSE_S3_SECRET_KEY` | required | Credentials |
+| `SYNAPSE_S3_BUCKET` | `synapse-artifacts` | Bucket for export files; created on start if missing |
+| `SYNAPSE_S3_USE_SSL` | `false` | Use HTTPS |
+| `SYNAPSE_S3_PUBLIC_ENDPOINT` | — | `host:port` that download links point at, when clients reach the storage at a different address than Synapse does |
+| `SYNAPSE_S3_PUBLIC_USE_SSL` | `false` | Use HTTPS in download links |
+| `SYNAPSE_S3_REGION` | `us-east-1` | Signing region. Signing links is local, so Synapse never needs to reach the public address. |
+
+If the storage is down at startup, Synapse starts anyway and reports it on `/readyz`.
+
+## Background work
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `SYNAPSE_RUN_WORKERS` | `true` | Run the background loops (delivery, polling, exports, retention) in this process |
+| `SYNAPSE_DELIVERY_WORKERS` | `4` | Concurrent deliveries; `0` turns delivery off in this process |
+| `SYNAPSE_BLOCK_PRIVATE_URLS` | `false` | Refuse outgoing requests to private, loopback and link-local addresses (an SSRF guard) |
+
+Several Synapse processes can share one database. Each piece of work is claimed with a lease, so it's done once even if a process stops mid-way. You can, for example, run API-only processes with `SYNAPSE_RUN_WORKERS=false` next to worker processes.
