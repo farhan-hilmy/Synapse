@@ -59,8 +59,14 @@ A request with a wrong or missing signature, or a timestamp more than 5 minutes 
 The email's ID in the webhook (`data.email_id`) is the one Synapse recorded in the `email.send` delivery's attempt, so a status can be matched to the email that caused it.
 
 !!! note "The platform email account"
-    Webhooks for emails sent through the [platform account](../email.md#the-platform-account) arrive at the one endpoint you set up in Synapse's Resend account, for every tenant. Routing each tenant's statuses back to its own project isn't built in yet; every email carries a `tenant` tag with the project's slug, which a later version will use for that.
+    Webhooks for emails sent through the [platform account](../email.md#the-platform-account) arrive at the one endpoint you set up in Synapse's Resend account, for every tenant. Sending each tenant's statuses to its own project isn't built in yet. But every email carries a `tenant` tag with the project's slug, and Resend includes it in the webhook as `data.tags.tenant`. So in the project that receives them, a route filter such as `[{"path": "payload.data.tags.tenant", "op": "eq", "value": "acme"}]` can send Acme's bounces to Acme's app.
 
-## Tested
+## Tested with Resend
 
-An integration test sends Resend-shaped requests signed like Svix. It checks that they're accepted and typed, that a retry is a duplicate, and that bounces are routed on. A wrong secret, a changed body, an old or future timestamp, or a missing signature is refused. Unit tests check the signature against [Svix's published example](https://docs.svix.com/receiving/verifying-payloads/how-manual).
+This was checked against Resend itself, through a temporary public URL:
+- Synapse sent two emails through the platform account, to `delivered@resend.dev` and `bounced@resend.dev`.
+- Resend's signed webhooks arrived as `resend.email.sent`, `resend.email.delivered` and `resend.email.bounced`.
+- Each was keyed by its `svix-id`. The bounce carried `data.tags.tenant`.
+- A forged request to the same URL was refused with `401`.
+
+An integration test also sends Resend-shaped requests signed like Svix. It checks that they're accepted and typed, that a retry is a duplicate, and that bounces are routed on. A wrong secret, a changed body, an old or future timestamp, or a missing signature is refused. Unit tests check the signature against [Svix's published example](https://docs.svix.com/receiving/verifying-payloads/how-manual).
