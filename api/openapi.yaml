@@ -110,8 +110,11 @@ paths:
     patch:
       tags: [Admin]
       operationId: updateProject
-      summary: Change a project's name or retention period
-      description: The slug can't change. Finished events, logs and exports older than `retention_days` are deleted by an hourly job.
+      summary: Change a project's name, retention period or email settings
+      description: >-
+        The slug can't change. Finished events, logs and exports older than `retention_days` are deleted by an hourly job.
+        `platform_email` and `allowed_senders` decide which senders the project's emails may use, and whether it may use
+        Synapse's platform email account. Only admins can change them.
       security: [{ adminToken: [] }]
       requestBody:
         required: true
@@ -123,6 +126,16 @@ paths:
               properties:
                 name: { type: string, minLength: 1, maxLength: 200 }
                 retention_days: { type: integer, minimum: 1, maximum: 365 }
+                platform_email: { type: boolean }
+                allowed_senders:
+                  type: [array, "null"]
+                  maxItems: 100
+                  items: { type: string }
+                  description: Replaces the list; `null` or `[]` clears it.
+            examples:
+              platformEmail:
+                summary: Let a tenant send through the platform account
+                value: { platform_email: true, allowed_senders: [acme@notify.example.com] }
       responses:
         "200": { description: "The updated project.", content: { application/json: { schema: { $ref: "#/components/schemas/Project" } } } }
         "422": { $ref: "#/components/responses/ValidationFailed" }
@@ -274,7 +287,7 @@ paths:
       tags: [Connections]
       operationId: updateConnection
       summary: Change a connection
-      description: '`config` is replaced as a whole. `"secret": null` removes the secret (not allowed for `webhook_in` and `email_out`). `kind` can''t change.'
+      description: '`config` is replaced as a whole. `"secret": null` removes the secret (not allowed for `webhook_in`; for `email_out`, only in a project that may use the platform email account). `kind` can''t change.'
       requestBody:
         required: true
         content:
@@ -720,13 +733,26 @@ components:
 
     Project:
       type: object
-      required: [id, slug, name, created_at, retention_days]
+      required: [id, slug, name, created_at, retention_days, platform_email, allowed_senders]
       properties:
         id: { type: string, format: uuid }
         slug: { type: string }
         name: { type: string }
         created_at: { type: string, format: date-time }
         retention_days: { type: integer, minimum: 1, maximum: 365, default: 30 }
+        platform_email:
+          type: boolean
+          default: false
+          description: >-
+            The project may send through Synapse's platform email account: email_out connections without an API key
+            of their own. Needs at least one allowed sender too.
+        allowed_senders:
+          type: array
+          default: []
+          items: { type: string, examples: [acme.com, acme@notify.example.com] }
+          description: >-
+            When not empty, every email of the project, whichever account sends it, must come from one of these:
+            a whole address, or a domain (that domain only, not its subdomains). Lowercase.
     ProjectPage:
       type: object
       required: [items, next_cursor]
@@ -769,7 +795,7 @@ components:
             - $ref: "#/components/schemas/HTTPOutConfig"
             - $ref: "#/components/schemas/EmailOutConfig"
         secret:
-          description: Write-only. `{key}` for `webhook_in`; `{headers}` for `poll_http`; `{signing_key, headers}` for `http_out`; `{api_key}` (a Resend key, `re_...`) for `email_out`.
+          description: Write-only. `{key}` for `webhook_in`; `{headers}` for `poll_http`; `{signing_key, headers}` for `http_out`; `{api_key}` (a Resend key, `re_...`) for `email_out`, or no secret to use the platform email account (see Project.platform_email).
           type: object
         enabled: { type: boolean, default: true }
     Connection:
@@ -841,7 +867,9 @@ components:
       type: object
       description: >-
         Sends email.send events (see EmailSend) as email. The delivery's ID is the provider's
-        idempotency key, so a retry never sends a second email.
+        idempotency key, so a retry never sends a second email. Without a secret, the connection
+        uses Synapse's platform email account, if its project may (Project.platform_email).
+        The project's allowed_senders apply either way.
       required: [provider]
       additionalProperties: false
       properties:

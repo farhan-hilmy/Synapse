@@ -15,6 +15,9 @@ import (
 // The delivery's ID is the provider's idempotency key, so a retry after an
 // unclear failure (a timeout, a dropped connection) never sends a second
 // email. Problems with the event itself are permanent: retrying can't fix them.
+//
+// The project's email settings are read at each attempt, so an admin's change
+// (platform email switched off, a sender removed) applies at once.
 func (p *Pool) sendEmail(ctx context.Context, j *job, conn connection.Connection, start time.Time) attemptResult {
 	fail := func(outcome Outcome, msg string) attemptResult { return failure(start, outcome, msg) }
 
@@ -30,13 +33,23 @@ func (p *Pool) sendEmail(ctx context.Context, j *job, conn connection.Connection
 	if err != nil {
 		return fail(OutcomePermanent, "destination secret can't be opened (was SYNAPSE_MASTER_KEY changed?)")
 	}
-	if !ok || sec.APIKey == "" {
-		return fail(OutcomePermanent, "the email_out connection has no API key")
+	proj, err := p.projects.GetProject(ctx, j.ProjectID)
+	if err != nil {
+		return fail(OutcomeRetryable, "load project: "+err.Error())
+	}
+
+	// The connection's own key, or else the platform account's.
+	apiKey := sec.APIKey
+	if !ok || apiKey == "" {
+		if problem := proj.PlatformEmailProblem(p.opts.PlatformEmailKey != ""); problem != "" {
+			return fail(OutcomePermanent, "the email_out connection has no API key, and "+problem)
+		}
+		apiKey = p.opts.PlatformEmailKey
 	}
 
 	msg, err := email.Parse(j.Payload,
 		email.Defaults{From: cfg.From, ReplyTo: cfg.ReplyTo},
-		email.Rules{AllowedRecipientDomains: cfg.AllowedRecipientDomains})
+		email.Rules{AllowedRecipientDomains: cfg.AllowedRecipientDomains, AllowedSenders: proj.AllowedSenders})
 	if err != nil {
 		return fail(OutcomePermanent, "the email can't be sent: payload."+err.Error())
 	}
@@ -44,7 +57,7 @@ func (p *Pool) sendEmail(ctx context.Context, j *job, conn connection.Connection
 	timeout := time.Duration(cfg.TimeoutSec) * time.Second
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	provider := email.Resend{Client: p.client, BaseURL: p.opts.ResendURL, APIKey: sec.APIKey}
+	provider := email.Resend{Client: p.client, BaseURL: p.opts.ResendURL, APIKey: apiKey}
 	res, err := provider.Send(reqCtx, j.ID.String(), j.ProjectSlug, msg)
 	if err != nil {
 		if reqCtx.Err() != nil {

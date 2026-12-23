@@ -20,6 +20,7 @@ import (
 	"synapse/internal/connection"
 	"synapse/internal/email"
 	"synapse/internal/platform/secrets"
+	"synapse/internal/project"
 )
 
 // Options tune the worker pool. Zero values take the defaults.
@@ -31,6 +32,10 @@ type Options struct {
 	MaxDelay     time.Duration // retry delay cap (default 1 h)
 	ReapInterval time.Duration // how often expired leases are reclaimed (default 15 s)
 	ResendURL    string        // Resend's API (default email.ResendURL); tests point it elsewhere
+
+	// PlatformEmailKey is the platform email account's Resend key, used by
+	// email_out connections without a key of their own. "" = no account.
+	PlatformEmailKey string
 }
 
 func (o *Options) defaults() {
@@ -56,19 +61,25 @@ type connections interface {
 	Get(ctx context.Context, projectID, id uuid.UUID) (connection.Connection, error)
 }
 
-// Pool sends due deliveries to their destinations.
-type Pool struct {
-	repo   *Repo
-	conns  connections
-	sealer *secrets.Sealer
-	client *http.Client
-	opts   Options
-	log    *slog.Logger
+// projects gives a project's current settings (its email permissions).
+type projects interface {
+	GetProject(ctx context.Context, id uuid.UUID) (project.Project, error)
 }
 
-func NewPool(repo *Repo, conns connections, sealer *secrets.Sealer, client *http.Client, log *slog.Logger, opts Options) *Pool {
+// Pool sends due deliveries to their destinations.
+type Pool struct {
+	repo     *Repo
+	conns    connections
+	projects projects
+	sealer   *secrets.Sealer
+	client   *http.Client
+	opts     Options
+	log      *slog.Logger
+}
+
+func NewPool(repo *Repo, conns connections, projects projects, sealer *secrets.Sealer, client *http.Client, log *slog.Logger, opts Options) *Pool {
 	opts.defaults()
-	return &Pool{repo: repo, conns: conns, sealer: sealer, client: client, opts: opts, log: log}
+	return &Pool{repo: repo, conns: conns, projects: projects, sealer: sealer, client: client, opts: opts, log: log}
 }
 
 // Run works until ctx is cancelled, then lets in-flight attempts finish.

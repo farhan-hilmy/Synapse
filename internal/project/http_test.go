@@ -37,7 +37,8 @@ func (f *fakeStore) CreateProject(_ context.Context, p Project) (Project, error)
 		}
 	}
 	p.CreatedAt = time.Now()
-	p.RetentionDays = 30 // the column default
+	p.RetentionDays = 30 // the column defaults
+	p.AllowedSenders = []string{}
 	f.projects[p.ID] = p
 	return p, nil
 }
@@ -47,6 +48,9 @@ func (f *fakeStore) UpdateProject(_ context.Context, p Project) (Project, error)
 	defer f.mu.Unlock()
 	if _, ok := f.projects[p.ID]; !ok {
 		return Project{}, ErrNotFound
+	}
+	if p.AllowedSenders == nil {
+		p.AllowedSenders = []string{}
 	}
 	f.projects[p.ID] = p
 	return p, nil
@@ -249,6 +253,65 @@ func TestUpdateProjectRetention(t *testing.T) {
 	h.mustStatus(rec, http.StatusUnauthorized)
 	rec, _ = h.do("PATCH", "/v1/admin/projects/"+uuid.NewString(), adminToken, map[string]any{"retention_days": 7})
 	h.mustStatus(rec, http.StatusNotFound)
+}
+
+func TestUpdateProjectEmailSettings(t *testing.T) {
+	h := newHarness(t)
+	_, p := h.do("POST", "/v1/admin/projects", adminToken, map[string]string{"slug": "acme", "name": "Acme"})
+	if p["platform_email"] != false || fmtJSON(p["allowed_senders"]) != "[]" {
+		t.Fatalf("defaults: %v", p)
+	}
+	path := "/v1/admin/projects/" + p["id"].(string)
+
+	rec, got := h.do("PATCH", path, adminToken, map[string]any{
+		"platform_email": true, "allowed_senders": []string{"Acme.com", "news@ACME.com", "acme.com"}})
+	h.mustStatus(rec, http.StatusOK)
+	if got["platform_email"] != true || fmtJSON(got["allowed_senders"]) != `["acme.com","news@acme.com"]` || got["retention_days"] != 30.0 {
+		t.Fatalf("after patch: %v", got)
+	}
+
+	// Other fields stay as they were; null clears the senders.
+	rec, got = h.do("PATCH", path, adminToken, map[string]any{"allowed_senders": nil})
+	h.mustStatus(rec, http.StatusOK)
+	if got["platform_email"] != true || fmtJSON(got["allowed_senders"]) != "[]" {
+		t.Fatalf("after clearing: %v", got)
+	}
+
+	many := make([]string, MaxSenders+1)
+	for i := range many {
+		many[i] = "a" + strings.Repeat("b", i%5) + ".example.com"
+	}
+	for _, body := range []map[string]any{
+		{"platform_email": nil},
+		{"allowed_senders": []string{"Acme <n@acme.com>"}},
+		{"allowed_senders": []string{"acme"}},
+		{"allowed_senders": many},
+	} {
+		rec, got := h.do("PATCH", path, adminToken, body)
+		if rec.Code != http.StatusUnprocessableEntity || errCode(got) != "validation_failed" {
+			t.Errorf("%v: got %d %v", body, rec.Code, got)
+		}
+	}
+}
+
+func TestPlatformEmailProblem(t *testing.T) {
+	ok := Project{PlatformEmail: true, AllowedSenders: []string{"acme.com"}}
+	if msg := ok.PlatformEmailProblem(true); msg != "" {
+		t.Fatalf("allowed project: %q", msg)
+	}
+	for name, c := range map[string]struct {
+		p          Project
+		configured bool
+		want       string
+	}{
+		"no account":  {ok, false, "SYNAPSE_PLATFORM_EMAIL_API_KEY"},
+		"not allowed": {Project{AllowedSenders: []string{"acme.com"}}, true, "platform_email"},
+		"no senders":  {Project{PlatformEmail: true}, true, "allowed_senders"},
+	} {
+		if msg := c.p.PlatformEmailProblem(c.configured); !strings.Contains(msg, c.want) {
+			t.Errorf("%s: %q lacks %q", name, msg, c.want)
+		}
+	}
 }
 
 func TestKeyCannotBeRevokedThroughAnotherProject(t *testing.T) {

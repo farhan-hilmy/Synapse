@@ -23,18 +23,22 @@ func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 // touchEvery limits last_used_at writes to one per key per minute.
 const touchEvery = time.Minute
 
+// projectColumns are in the order of Project's fields.
+const projectColumns = `id, slug, name, created_at, retention_days, platform_email, allowed_senders`
+
 func (s *Store) CreateProject(ctx context.Context, p Project) (Project, error) {
-	err := s.pool.QueryRow(ctx,
-		`INSERT INTO core.projects (id, slug, name) VALUES ($1, $2, $3) RETURNING created_at, retention_days`,
-		p.ID, p.Slug, p.Name).Scan(&p.CreatedAt, &p.RetentionDays)
+	rows, _ := s.pool.Query(ctx,
+		`INSERT INTO core.projects (id, slug, name) VALUES ($1, $2, $3) RETURNING `+projectColumns,
+		p.ID, p.Slug, p.Name)
+	out, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[Project])
 	if db.IsUniqueViolation(err) {
 		return Project{}, ErrSlugTaken
 	}
-	return p, err
+	return out, err
 }
 
 func (s *Store) GetProject(ctx context.Context, id uuid.UUID) (Project, error) {
-	rows, _ := s.pool.Query(ctx, `SELECT id, slug, name, created_at, retention_days FROM core.projects WHERE id = $1`, id)
+	rows, _ := s.pool.Query(ctx, `SELECT `+projectColumns+` FROM core.projects WHERE id = $1`, id)
 	p, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[Project])
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Project{}, ErrNotFound
@@ -42,11 +46,14 @@ func (s *Store) GetProject(ctx context.Context, id uuid.UUID) (Project, error) {
 	return p, err
 }
 
-// UpdateProject saves the project's name and retention period.
+// UpdateProject saves the project's name, retention period and email settings.
 func (s *Store) UpdateProject(ctx context.Context, p Project) (Project, error) {
+	if p.AllowedSenders == nil {
+		p.AllowedSenders = []string{}
+	}
 	rows, _ := s.pool.Query(ctx,
-		`UPDATE core.projects SET name = $2, retention_days = $3 WHERE id = $1
-		 RETURNING id, slug, name, created_at, retention_days`, p.ID, p.Name, p.RetentionDays)
+		`UPDATE core.projects SET name = $2, retention_days = $3, platform_email = $4, allowed_senders = $5 WHERE id = $1
+		 RETURNING `+projectColumns, p.ID, p.Name, p.RetentionDays, p.PlatformEmail, p.AllowedSenders)
 	out, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[Project])
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Project{}, ErrNotFound
@@ -56,7 +63,7 @@ func (s *Store) UpdateProject(ctx context.Context, p Project) (Project, error) {
 
 // ListProjects returns up to limit+1 projects, newest first, after the cursor.
 func (s *Store) ListProjects(ctx context.Context, limit int, after *httpx.Cursor) ([]Project, error) {
-	q := `SELECT id, slug, name, created_at, retention_days FROM core.projects`
+	q := `SELECT ` + projectColumns + ` FROM core.projects`
 	args := []any{limit + 1}
 	if after != nil {
 		q += ` WHERE (created_at, id) < ($2, $3)`

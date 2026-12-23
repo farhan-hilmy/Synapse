@@ -39,7 +39,13 @@ type api struct {
 	poller *poller.Poller
 }
 
-func newAPI(t *testing.T) *api {
+func newAPI(t *testing.T) *api { return newAPIWith(t, apiOptions{}) }
+
+type apiOptions struct {
+	platformEmail bool // Synapse has a platform email account
+}
+
+func newAPIWith(t *testing.T, o apiOptions) *api {
 	pool := dbtest.Pool(t)
 	sealer, err := secrets.NewSealer(bytes.Repeat([]byte{7}, 32))
 	if err != nil {
@@ -52,7 +58,7 @@ func newAPI(t *testing.T) *api {
 	poll := poller.New(poller.NewRepo(pool), ing, sealer, outbound.NewClient(false), quiet, poller.Options{})
 	h := server.New(quiet, nil,
 		projects,
-		connection.NewHandler(conns, sealer, projects.RequireKey),
+		connection.NewHandler(conns, sealer, projects.RequireKey).WithPlatformEmail(project.NewStore(pool), o.platformEmail),
 		routing.NewHandler(routing.NewStore(pool), conns, projects.RequireKey),
 		ingest.NewHandler(ing, conns, sealer, projects.RequireKey),
 		delivery.NewHandler(delivery.NewRepo(pool), projects.RequireKey),
@@ -119,10 +125,16 @@ func (a *api) must(r resp, status int) resp {
 
 // newProjectKey creates a project and returns an API key for it.
 func (a *api) newProjectKey() string {
+	_, key := a.newProject()
+	return key
+}
+
+// newProject creates a project and returns its id and an API key for it.
+func (a *api) newProject() (id, key string) {
 	slug := "it-" + uuid.NewString()[:8]
 	p := a.must(a.do("POST", "/v1/admin/projects", adminToken, `{"slug":"`+slug+`","name":"it"}`), 201)
 	k := a.must(a.do("POST", "/v1/admin/projects/"+p.str("id")+"/api-keys", adminToken, `{"name":"k"}`), 201)
-	return k.str("token")
+	return p.str("id"), k.str("token")
 }
 
 const (

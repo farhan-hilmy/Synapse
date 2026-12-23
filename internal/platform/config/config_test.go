@@ -100,6 +100,43 @@ func TestLoadRejectsBadValues(t *testing.T) {
 	}
 }
 
+func TestLoadPlatformEmail(t *testing.T) {
+	cfg, err := Load(env(validEnv()))
+	if err != nil || cfg.PlatformEmail.Enabled() || cfg.PlatformEmail.String() != "off" {
+		t.Fatalf("off by default: %+v %v", cfg.PlatformEmail, err)
+	}
+
+	const key = "re_secret_platform_key_123456"
+	m := validEnv()
+	m["SYNAPSE_PLATFORM_EMAIL_PROVIDER"] = "resend"
+	m["SYNAPSE_PLATFORM_EMAIL_API_KEY"] = key
+	cfg, err = Load(env(m))
+	if err != nil || !cfg.PlatformEmail.Enabled() || cfg.PlatformEmail.APIKey != key {
+		t.Fatalf("configured: %v", err)
+	}
+	if s := cfg.PlatformEmail.String(); s != "resend" {
+		t.Fatalf("String() = %q", s)
+	}
+
+	for name, vals := range map[string][2]string{
+		"provider only":  {"resend", ""},
+		"key only":       {"", key},
+		"other provider": {"mailgun", key},
+		"not a key":      {"resend", "sk_secret_platform_key_123456"},
+	} {
+		m := validEnv()
+		m["SYNAPSE_PLATFORM_EMAIL_PROVIDER"], m["SYNAPSE_PLATFORM_EMAIL_API_KEY"] = vals[0], vals[1]
+		_, err := Load(env(m))
+		if err == nil || !strings.Contains(err.Error(), "SYNAPSE_PLATFORM_EMAIL") {
+			t.Errorf("%s: got %v", name, err)
+			continue
+		}
+		if strings.Contains(err.Error(), "secret_platform_key") {
+			t.Errorf("%s: the error shows the key: %v", name, err)
+		}
+	}
+}
+
 func TestLoadDotEnv(t *testing.T) {
 	path := filepath.Join(t.TempDir(), ".env")
 	content := "# comment\nSYNAPSE_TEST_A=from-file\nSYNAPSE_TEST_B=\"quoted\"\nnot a pair\n"

@@ -19,6 +19,7 @@ import (
 	"synapse/internal/delivery"
 	"synapse/internal/platform/dbtest"
 	"synapse/internal/platform/outbound"
+	"synapse/internal/project"
 )
 
 // receiver is a destination that records requests and answers with a status
@@ -72,7 +73,7 @@ func (r *receiver) last() receivedReq {
 // startWorkers runs a delivery pool with fast retries until the test ends.
 func (a *api) startWorkers() {
 	pool := dbtest.Pool(a.t)
-	dp := delivery.NewPool(delivery.NewRepo(pool), connection.NewStore(pool), a.sealer, outbound.NewClient(false),
+	dp := delivery.NewPool(delivery.NewRepo(pool), connection.NewStore(pool), project.NewStore(pool), a.sealer, outbound.NewClient(false),
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 		delivery.Options{Workers: 4, PollInterval: 20 * time.Millisecond, BaseDelay: 20 * time.Millisecond,
 			MaxDelay: 100 * time.Millisecond, ReapInterval: 50 * time.Millisecond, Lease: 5 * time.Second})

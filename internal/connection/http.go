@@ -24,16 +24,48 @@ type store interface {
 	Delete(ctx context.Context, projectID, id uuid.UUID) error
 }
 
+// Projects looks up a project's settings.
+type Projects interface {
+	GetProject(ctx context.Context, id uuid.UUID) (project.Project, error)
+}
+
 // Handler serves /v1/connections for the authenticated project.
 type Handler struct {
 	store  store
 	sealer *secrets.Sealer
 	auth   func(http.Handler) http.Handler
+
+	projects      Projects // nil: no platform email
+	platformEmail bool     // Synapse has a platform email account
 }
 
 // NewHandler takes the project-key middleware (project.Handler.RequireKey).
 func NewHandler(s store, sealer *secrets.Sealer, auth func(http.Handler) http.Handler) *Handler {
 	return &Handler{store: s, sealer: sealer, auth: auth}
+}
+
+// WithPlatformEmail lets email_out connections go without an API key of their
+// own in projects allowed to use the platform email account. configured:
+// Synapse has such an account.
+func (h *Handler) WithPlatformEmail(projects Projects, configured bool) *Handler {
+	h.projects, h.platformEmail = projects, configured
+	return h
+}
+
+// checkPlatformEmail returns an error unless the project may send through the
+// platform email account.
+func (h *Handler) checkPlatformEmail(ctx context.Context, projectID uuid.UUID) error {
+	if h.projects == nil || !h.platformEmail {
+		return &FieldError{Field: "secret", Message: project.Project{}.PlatformEmailProblem(false)}
+	}
+	p, err := h.projects.GetProject(ctx, projectID)
+	if err != nil {
+		return err
+	}
+	if msg := p.PlatformEmailProblem(true); msg != "" {
+		return &FieldError{Field: "secret", Message: msg}
+	}
+	return nil
 }
 
 const maxBody = 64 << 10
@@ -80,11 +112,17 @@ func validateName(name string) error {
 }
 
 // seal validates a secret for the kind and seals it to the connection id.
-// A missing or null secret clears it (allowed only when the kind doesn't need one).
-func (h *Handler) seal(kind Kind, id uuid.UUID, raw json.RawMessage) ([]byte, error) {
+// A missing or null secret clears it (allowed only when the kind doesn't need
+// one; for email_out, when the project may use the platform email account).
+func (h *Handler) seal(ctx context.Context, projectID uuid.UUID, kind Kind, id uuid.UUID, raw json.RawMessage) ([]byte, error) {
 	if len(raw) == 0 || string(raw) == "null" {
 		if SecretRequired(kind) {
 			return nil, &FieldError{Field: "secret", Message: "is required for " + string(kind)}
+		}
+		if kind == KindEmailOut {
+			if err := h.checkPlatformEmail(ctx, projectID); err != nil {
+				return nil, err
+			}
 		}
 		return nil, nil
 	}
@@ -120,7 +158,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) error {
 		ID: uuid.Must(uuid.NewV7()), ProjectID: projectID(r), Name: strings.TrimSpace(req.Name),
 		Kind: req.Kind, Config: cfg, Enabled: req.Enabled == nil || *req.Enabled,
 	}
-	if c.SealedSecret, err = h.seal(c.Kind, c.ID, req.Secret); err != nil {
+	if c.SealedSecret, err = h.seal(r.Context(), c.ProjectID, c.Kind, c.ID, req.Secret); err != nil {
 		return apiError(err)
 	}
 	c, err = h.store.Create(r.Context(), c)
@@ -192,7 +230,7 @@ func (h *Handler) patch(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	if req.Secret.Set {
-		if c.SealedSecret, err = h.seal(c.Kind, c.ID, req.Secret.Value); err != nil {
+		if c.SealedSecret, err = h.seal(r.Context(), c.ProjectID, c.Kind, c.ID, req.Secret.Value); err != nil {
 			return apiError(err)
 		}
 	}

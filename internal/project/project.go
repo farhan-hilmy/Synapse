@@ -7,13 +7,17 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"math/big"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+
+	"synapse/internal/email"
 )
 
 // Project is an isolation boundary: every resource belongs to exactly one.
@@ -24,12 +28,52 @@ type Project struct {
 	CreatedAt time.Time `json:"created_at"`
 	// RetentionDays: finished events, logs and exports older than this are deleted.
 	RetentionDays int `json:"retention_days"`
+	// PlatformEmail: the project may send through Synapse's shared email
+	// account (email_out connections without a key of their own).
+	PlatformEmail bool `json:"platform_email"`
+	// AllowedSenders: when set, every email of the project, whichever account
+	// sends it, must come from one of these addresses or domains.
+	AllowedSenders []string `json:"allowed_senders"`
 }
 
 const (
 	MinRetentionDays = 1
 	MaxRetentionDays = 365
+	MaxSenders       = 100
 )
+
+// PlatformEmailProblem says why the project can't send through the platform
+// email account, or returns "" if it can. configured: Synapse has one.
+func (p Project) PlatformEmailProblem(configured bool) string {
+	switch {
+	case !configured:
+		return "Synapse has no platform email account (SYNAPSE_PLATFORM_EMAIL_API_KEY); give the connection its own API key"
+	case !p.PlatformEmail:
+		return "this project isn't allowed to use the platform email account (an admin sets platform_email); give the connection its own API key"
+	case len(p.AllowedSenders) == 0:
+		return "this project has no allowed_senders, which the platform email account requires (an admin sets them)"
+	}
+	return ""
+}
+
+// normalizeSenders validates allowed_senders entries, lowercases them and
+// drops duplicates. It returns the field-level message, or "".
+func normalizeSenders(in []string) ([]string, string) {
+	if len(in) > MaxSenders {
+		return nil, fmt.Sprintf("allowed_senders can have at most %d entries", MaxSenders)
+	}
+	out := []string{}
+	for _, s := range in {
+		e, err := email.SenderEntry(s)
+		if err != nil {
+			return nil, "allowed_senders: " + err.Error()
+		}
+		if !slices.Contains(out, e) {
+			out = append(out, e)
+		}
+	}
+	return out, ""
+}
 
 // APIKey is a project credential. The token itself is never stored.
 type APIKey struct {

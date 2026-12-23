@@ -18,6 +18,7 @@ import (
 	"synapse/internal/delivery"
 	"synapse/internal/platform/dbtest"
 	"synapse/internal/platform/outbound"
+	"synapse/internal/project"
 )
 
 // fakeResend records the emails it is asked to send and answers with the
@@ -75,12 +76,14 @@ func (f *fakeResend) requests() []resendReq {
 }
 
 // startEmailWorkers runs a delivery pool that sends email to the fake Resend.
-func (a *api) startEmailWorkers(resendURL string) {
+// platformKey is the platform email account's key ("" = none).
+func (a *api) startEmailWorkers(resendURL, platformKey string) {
 	pool := dbtest.Pool(a.t)
-	dp := delivery.NewPool(delivery.NewRepo(pool), connection.NewStore(pool), a.sealer, outbound.NewClient(false),
+	dp := delivery.NewPool(delivery.NewRepo(pool), connection.NewStore(pool), project.NewStore(pool), a.sealer, outbound.NewClient(false),
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 		delivery.Options{Workers: 2, PollInterval: 20 * time.Millisecond, BaseDelay: 20 * time.Millisecond,
-			MaxDelay: 100 * time.Millisecond, ReapInterval: 50 * time.Millisecond, Lease: 5 * time.Second, ResendURL: resendURL})
+			MaxDelay: 100 * time.Millisecond, ReapInterval: 50 * time.Millisecond, Lease: 5 * time.Second,
+			ResendURL: resendURL, PlatformEmailKey: platformKey})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { dp.Run(ctx); close(done) }()
@@ -107,7 +110,7 @@ func (a *api) sendEmail(key, payload string) string {
 func TestEmailIsSentThroughResend(t *testing.T) {
 	a := newAPI(t)
 	f := newFakeResend(t)
-	a.startEmailWorkers(f.srv.URL)
+	a.startEmailWorkers(f.srv.URL, "")
 	key := a.newProjectKey()
 	slug := a.must(a.do("GET", "/v1/project", key, ""), 200).str("slug")
 	connID := a.setupEmail(key, `,"reply_to":["support@acme.com"]`, 3)
@@ -161,7 +164,7 @@ func TestEmailRetryUsesSameIdempotencyKey(t *testing.T) {
 	f := newFakeResend(t)
 	f.queue(resendAnswer{500, `{"name":"application_error","message":"An unexpected error occurred."}`},
 		resendAnswer{429, `{"name":"rate_limit_exceeded","message":"Too many requests."}`})
-	a.startEmailWorkers(f.srv.URL)
+	a.startEmailWorkers(f.srv.URL, "")
 	key := a.newProjectKey()
 	a.setupEmail(key, "", 5)
 
@@ -186,7 +189,7 @@ func TestEmailRetryUsesSameIdempotencyKey(t *testing.T) {
 func TestEmailPermanentErrors(t *testing.T) {
 	a := newAPI(t)
 	f := newFakeResend(t)
-	a.startEmailWorkers(f.srv.URL)
+	a.startEmailWorkers(f.srv.URL, "")
 	key := a.newProjectKey()
 	a.setupEmail(key, `,"allowed_recipient_domains":["example.com"]`, 5)
 

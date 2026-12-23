@@ -89,7 +89,9 @@ CREATE TABLE core.projects (
   slug        text NOT NULL UNIQUE CHECK (slug ~ '^[a-z0-9][a-z0-9-]{1,62}$'),
   name        text NOT NULL,
   created_at  timestamptz NOT NULL DEFAULT now(),
-  retention_days int NOT NULL DEFAULT 30 CHECK (retention_days BETWEEN 1 AND 365)
+  retention_days int NOT NULL DEFAULT 30 CHECK (retention_days BETWEEN 1 AND 365),
+  platform_email  boolean NOT NULL DEFAULT false,  -- may use the platform email account (§7.5)
+  allowed_senders text[]  NOT NULL DEFAULT '{}'    -- addresses or domains every email's from must match
 );
 
 CREATE TABLE core.api_keys (
@@ -381,7 +383,7 @@ Operators: `eq`, `neq`, `in`, `exists`. An empty list matches everything. Nothin
   "kind": "email_out",
   "config": { "provider": "resend", "from": "Acme <n@acme.com>", "reply_to": ["support@acme.com"],
               "allowed_recipient_domains": [], "timeout_sec": 10 },
-  "secret": { "api_key": "re_…" }   // required
+  "secret": { "api_key": "re_…" }   // or none: use the platform email account
 }
 ```
 Sends `email.send` events; a route to it must have `event_type: email.send`. The payload format (from, to, cc, bcc, reply_to, subject, text, html, headers, tags) belongs to Synapse, not to the provider, so the provider can be replaced without changing any service. It is parsed strictly at delivery time: a payload that doesn't match, or a recipient outside `allowed_recipient_domains`, is a `permanent_error` and never reaches the provider. The package `internal/email` holds the format and the providers.
@@ -389,6 +391,8 @@ Sends `email.send` events; a route to it must have `event_type: email.send`. The
 - **No duplicate emails:** the delivery's ID is the provider's `Idempotency-Key`. Resend keeps keys for 24 hours, longer than the automatic retries of a delivery take (at most about 14 hours with 20 attempts).
 - **Outcomes:** as for `http_out`, plus Resend's `409`: `concurrent_idempotent_requests` (the same key is in flight) is retryable; any other `409` (the key was used for a different email) is permanent.
 - **Tags:** Synapse adds `tenant=<project slug>` to every email. Services can't set that tag.
+- **Platform email account:** one account Synapse owns, configured by `SYNAPSE_PLATFORM_EMAIL_PROVIDER` and `SYNAPSE_PLATFORM_EMAIL_API_KEY`. A connection without a secret sends through it, which needs the project's `platform_email` and at least one of its `allowed_senders` (both set by the admin API only). This is checked when the connection is created and again at every attempt, so switching `platform_email` off stops the project's emails at once (`permanent_error`). Its name doesn't mention the provider, so projects on it move with Synapse when the provider changes.
+- **Allowed senders:** when a project has `allowed_senders`, every email's `from` must match one, whichever key sends it: an exact address, or a whole domain (not its subdomains), case-insensitive. Otherwise `permanent_error`, before the provider is called. On the shared account this is what stops one tenant from sending as another.
 
 ### Delivery envelope (what a destination receives)
 ```
@@ -441,7 +445,7 @@ This section is the overview.
 | POST | `/v1/admin/projects` | `{slug, name}` → `201` project. `409` if the slug is taken. |
 | GET | `/v1/admin/projects` | → paginated list, newest first |
 | GET | `/v1/admin/projects/{id}` | → project (includes `retention_days`) |
-| PATCH | `/v1/admin/projects/{id}` | `{name?, retention_days?}` → project. `retention_days` must be between 1 and 365 (`422` otherwise). The slug can't change. |
+| PATCH | `/v1/admin/projects/{id}` | `{name?, retention_days?, platform_email?, allowed_senders?}` → project. `retention_days` must be between 1 and 365 (`422` otherwise). `allowed_senders` replaces the list (at most 100 addresses or domains; `null` clears it). The slug can't change. |
 | POST | `/v1/admin/projects/{id}/api-keys` | `{name}` → `201 {id, project_id, name, prefix, created_at, last_used_at, revoked_at, token}`. The **token is shown only once**. |
 | GET | `/v1/admin/projects/{id}/api-keys` | → `{items: [...]}`, the project's keys without tokens |
 | DELETE | `/v1/admin/projects/{id}/api-keys/{key_id}` | → `204` (revokes the key; repeating it is harmless) |
@@ -618,6 +622,7 @@ How it works:
 | `SYNAPSE_DELIVERY_WORKERS` | `4` | Delivery concurrency; `0` turns the workers off on this instance |
 | `SYNAPSE_RUN_WORKERS` | `true` | Run the background loops (delivery, polling) in this process |
 | `SYNAPSE_BLOCK_PRIVATE_URLS` | `false` | SSRF guard for outgoing requests |
+| `SYNAPSE_PLATFORM_EMAIL_PROVIDER` / `SYNAPSE_PLATFORM_EMAIL_API_KEY` | — | Platform email account (§7.5); both or neither |
 
 Synapse refuses to start if a required variable is missing or invalid.
 
