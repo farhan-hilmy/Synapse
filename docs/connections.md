@@ -30,7 +30,7 @@ The application POSTs to `https://<synapse>/v1/hooks/{connection_id}`. This endp
 
 | Setting | Meaning |
 |---|---|
-| `auth` | `hmac_sha256`: the `signature_header` holds the hex HMAC-SHA256 of the raw body, optionally prefixed `sha256=`. `token`: the request sends `Authorization: Bearer <key>`. |
+| `auth` | `hmac_sha256`: the `signature_header` holds the hex HMAC-SHA256 of the raw body, optionally prefixed `sha256=`. `token`: the request sends `Authorization: Bearer <key>`. `svix`: a [Svix](https://www.svix.com) signature (Resend and others) in the `svix-id`, `svix-timestamp` and `svix-signature` headers; the key is the `whsec_…` signing secret, and the timestamp must be within 5 minutes. |
 | `signature_header` | Where the HMAC signature is (default `X-Signature`). |
 | `event_type` / `event_type_path` / `event_type_header` | Exactly one: a fixed type, a dotted path into the body, or a header name. |
 | `event_type_prefix` | Put in front of a type read from the body or a header (`github.` + `push` = `github.push`). |
@@ -42,7 +42,7 @@ The whole body is the event's payload, and it must be a JSON object of at most 1
     When applications outside your network send webhooks, make only `POST /v1/hooks/{id}` reachable from the internet.
     The admin API and the dashboard should stay private.
 
-See the [GitHub example](examples/github.md) for a real setup.
+See the [GitHub example](examples/github.md) and the [Resend example](examples/resend.md) for real setups.
 
 ## `poll_http`: Synapse polls the application
 

@@ -251,6 +251,13 @@ paths:
                   kind: webhook_in
                   config: { auth: hmac_sha256, event_type_path: type, idempotency_path: id }
                   secret: { key: webhook-secret-0123456789 }
+              resendStatus:
+                summary: Resend's email status webhooks, signed with Svix
+                value:
+                  name: resend-status
+                  kind: webhook_in
+                  config: { auth: svix, event_type_path: type, event_type_prefix: resend., idempotency_header: svix-id }
+                  secret: { key: whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw }
               emailOut:
                 summary: Sending email.send events through Resend
                 value:
@@ -821,7 +828,13 @@ components:
       required: [auth]
       additionalProperties: false
       properties:
-        auth: { type: string, enum: [hmac_sha256, token] }
+        auth:
+          type: string
+          enum: [hmac_sha256, token, svix]
+          description: >-
+            `hmac_sha256`: hex HMAC-SHA256 of the body in signature_header. `token`: `Authorization: Bearer <key>`.
+            `svix`: a Svix signature (Resend and others) in svix-id, svix-timestamp and svix-signature; the secret
+            is the `whsec_` signing secret, and the timestamp must be within 5 minutes.
         signature_header: { type: string, default: X-Signature }
         event_type: { type: string, description: "A fixed type. Set exactly one of event_type, event_type_path or event_type_header." }
         event_type_path: { type: string, description: "Read the type from the body at this dotted path." }

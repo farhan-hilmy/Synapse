@@ -324,7 +324,7 @@ Secrets are sent once, are sealed with AES-256-GCM (key in `SYNAPSE_MASTER_KEY`)
 {
   "kind": "webhook_in",
   "config": {
-    "auth": "hmac_sha256",                 // or "token"
+    "auth": "hmac_sha256",                 // or "token", or "svix" (whsec_ secret)
     "signature_header": "X-Signature",     // hmac: hex(hmac_sha256(secret, raw body)), optional "sha256=" prefix
     "event_type": "app.thing.happened",    // a fixed type, or…
     "event_type_path": "type",             // …read it from the body, or
@@ -476,6 +476,7 @@ Idempotency-Key: run-42        (optional; recommended)
 - Authentication:
   - `hmac_sha256`: the signature header holds `hex(hmac_sha256(key, raw body))`, optionally prefixed with `sha256=`.
   - `token`: `Authorization: Bearer <key>`.
+  - `svix` (Resend and other Svix senders): `svix-signature` holds space-separated `v1,<base64>` entries, each an HMAC-SHA256 of `"<svix-id>.<svix-timestamp>.<raw body>"` keyed with the base64 part of the `whsec_…` secret; one match is enough (secret rotation). `svix-timestamp` must be within 5 minutes of now, either way, against replays. Use `idempotency_header: svix-id` so Svix's retries are duplicates.
   - A bad signature or token returns `401`.
 - The whole body is the payload and must be a JSON object of at most 1 MiB.
 - The event type comes from `event_type`, from the body at `event_type_path`, or from the `event_type_header` header, optionally with `event_type_prefix` in front (GitHub: `X-GitHub-Event` with `github.` gives `github.push`). A missing or invalid value returns `422` naming the field, e.g. `body.type` or `header.X-GitHub-Event`.
