@@ -76,6 +76,7 @@ The `app` profile uses the development admin token and master key from `.env.exa
 | `SYNAPSE_RUN_WORKERS` | `true` | Run the background loops (delivery, polling) in this process |
 | `SYNAPSE_DELIVERY_WORKERS` | `4` | Concurrent deliveries in this process; `0` turns delivery off here |
 | `SYNAPSE_BLOCK_PRIVATE_URLS` | `false` | Refuse outgoing requests to private addresses (SSRF guard); keep `false` for local destinations such as Entropy |
+| `SYNAPSE_PLATFORM_EMAIL_PROVIDER` / `SYNAPSE_PLATFORM_EMAIL_API_KEY` | — | Optional platform email account (`resend`, `re_…`) for projects an admin allows; set both or neither |
 
 Synapse refuses to start when a required variable is missing or invalid, and lists every problem at once.
 

@@ -138,7 +138,7 @@ func serve(ctx context.Context, logger *slog.Logger) error {
 		return err
 	}
 	client := outbound.NewClient(cfg.BlockPrivateURLs)
-	a, err := newApp(pool, store, sealer, client, logger, cfg.AdminToken)
+	a, err := newApp(pool, store, sealer, client, logger, cfg.AdminToken, cfg.PlatformEmail.Enabled())
 	if err != nil {
 		return err
 	}
@@ -148,7 +148,8 @@ func serve(ctx context.Context, logger *slog.Logger) error {
 	defer workers.Wait()
 	if cfg.RunWorkers {
 		if cfg.DeliveryWorkers > 0 {
-			dp := delivery.NewPool(a.deliveries, a.connections, sealer, client, logger, delivery.Options{Workers: cfg.DeliveryWorkers})
+			dp := delivery.NewPool(a.deliveries, a.connections, a.projects, sealer, client, logger,
+				delivery.Options{Workers: cfg.DeliveryWorkers, PlatformEmailKey: cfg.PlatformEmail.APIKey})
 			workers.Go(func() { dp.Run(ctx) })
 		}
 		workers.Go(func() { a.poll.Run(ctx) })
@@ -156,7 +157,8 @@ func serve(ctx context.Context, logger *slog.Logger) error {
 		workers.Go(func() { ew.Run(ctx) })
 		rj := retention.New(pool, store, logger, retention.Options{})
 		workers.Go(func() { rj.Run(ctx) })
-		logger.Info("background workers started", "delivery_workers", cfg.DeliveryWorkers, "poller", true, "exports", true, "retention", true)
+		logger.Info("background workers started", "delivery_workers", cfg.DeliveryWorkers, "poller", true, "exports", true, "retention", true,
+			"platform_email", cfg.PlatformEmail.String())
 	}
 
 	srv := &http.Server{

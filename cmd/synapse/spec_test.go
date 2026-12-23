@@ -29,7 +29,7 @@ func testApp(t *testing.T) *app {
 		t.Fatal(err)
 	}
 	// Registering routes touches no database or storage, so nil is fine here.
-	a, err := newApp(nil, nil, sealer, outbound.NewClient(false), slog.New(slog.NewTextHandler(io.Discard, nil)), strings.Repeat("a", 32))
+	a, err := newApp(nil, nil, sealer, outbound.NewClient(false), slog.New(slog.NewTextHandler(io.Discard, nil)), strings.Repeat("a", 32), false)
 	if err != nil {
 		t.Fatal(err)
 	}

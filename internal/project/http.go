@@ -187,15 +187,19 @@ func (h *Handler) getProject(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// updateProject changes a project's name or retention period; the slug is fixed.
+// updateProject changes a project's name, retention period or email
+// settings; the slug is fixed. Only admins can reach it, so a project can't
+// widen its own email permissions.
 func (h *Handler) updateProject(w http.ResponseWriter, r *http.Request) error {
 	id, err := pathID(r, "id", "project")
 	if err != nil {
 		return err
 	}
 	var req struct {
-		Name          httpx.Optional[string] `json:"name"`
-		RetentionDays httpx.Optional[int]    `json:"retention_days"`
+		Name           httpx.Optional[string]   `json:"name"`
+		RetentionDays  httpx.Optional[int]      `json:"retention_days"`
+		PlatformEmail  httpx.Optional[bool]     `json:"platform_email"`
+		AllowedSenders httpx.Optional[[]string] `json:"allowed_senders"`
 	}
 	if err := httpx.DecodeJSON(w, r, &req, maxBody); err != nil {
 		return err
@@ -216,6 +220,19 @@ func (h *Handler) updateProject(w http.ResponseWriter, r *http.Request) error {
 			return httpx.ValidationFailed("retention_days", "retention_days must be between %d and %d", MinRetentionDays, MaxRetentionDays)
 		}
 		p.RetentionDays = n
+	}
+	if req.PlatformEmail.Set {
+		if req.PlatformEmail.Null {
+			return httpx.ValidationFailed("platform_email", "platform_email must be true or false")
+		}
+		p.PlatformEmail = req.PlatformEmail.Value
+	}
+	if req.AllowedSenders.Set {
+		senders, msg := normalizeSenders(req.AllowedSenders.Value) // null clears the list
+		if msg != "" {
+			return httpx.ValidationFailed("allowed_senders", "%s", msg)
+		}
+		p.AllowedSenders = senders
 	}
 	p, err = h.store.UpdateProject(r.Context(), p)
 	if err != nil {

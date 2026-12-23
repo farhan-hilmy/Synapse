@@ -36,3 +36,14 @@ If the storage is down at startup, Synapse starts anyway and reports it on `/rea
 | `SYNAPSE_BLOCK_PRIVATE_URLS` | `false` | Refuse outgoing requests to private, loopback and link-local addresses (an SSRF guard) |
 
 Several Synapse processes can share one database. Each piece of work is claimed with a lease, so it's done once even if a process stops mid-way. You can, for example, run API-only processes with `SYNAPSE_RUN_WORKERS=false` next to worker processes.
+
+## Email
+
+The platform email account: one email account that Synapse owns, for projects an admin allows to use it. Optional; see [Sending email](email.md#the-platform-account).
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `SYNAPSE_PLATFORM_EMAIL_PROVIDER` | — | `resend` |
+| `SYNAPSE_PLATFORM_EMAIL_API_KEY` | — | The account's API key (`re_…`). Create it with sending access only. |
+
+Set both or neither. Without them there's no platform account, and every `email_out` connection needs its own API key.

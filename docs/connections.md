@@ -102,7 +102,7 @@ Both secret fields are optional. With a `signing_key`, every delivery carries a 
 
 ## `email_out`: send email
 
-A destination that sends `email.send` events as email, through Resend. Its secret, the Resend API key, is required.
+A destination that sends `email.send` events as email, through Resend. Its secret is the project's own Resend API key. Without a secret it uses Synapse's [platform email account](email.md#the-platform-account), if an admin lets the project use it.
 
 ```json
 {

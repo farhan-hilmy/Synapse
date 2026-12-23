@@ -217,7 +217,9 @@ func ValidateSecret(kind Kind, raw json.RawMessage) ([]byte, error) {
 }
 
 // SecretRequired reports whether a connection of this kind must have a secret.
-func SecretRequired(kind Kind) bool { return kind == KindWebhookIn || kind == KindEmailOut }
+// An email_out connection without one uses the platform email account, if
+// its project may (see Handler.WithPlatformEmail).
+func SecretRequired(kind Kind) bool { return kind == KindWebhookIn }
 
 func decodeStrict(raw json.RawMessage, dst any, field string) *FieldError {
 	if len(bytes.TrimSpace(raw)) == 0 || string(bytes.TrimSpace(raw)) == "null" {

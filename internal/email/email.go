@@ -83,6 +83,9 @@ type Rules struct {
 	// AllowedRecipientDomains, when set, is the only domains to, cc and bcc
 	// may use (exact match, lowercase).
 	AllowedRecipientDomains []string
+	// AllowedSenders, when set, is the only senders from may use: entries
+	// from SenderEntry, each a whole address or a whole domain.
+	AllowedSenders []string
 }
 
 // Parse decodes an email.send payload, fills in defaults and validates it.
@@ -109,8 +112,12 @@ func (m *Message) validate(r Rules) error {
 	if m.From == "" {
 		return errf("from", "is required (the connection has no default from)")
 	}
-	if _, err := Address(m.From); err != nil {
+	from, err := Address(m.From)
+	if err != nil {
 		return errf("from", "%s", err)
+	}
+	if len(r.AllowedSenders) > 0 && !SenderAllowed(from, r.AllowedSenders) {
+		return errf("from", "%s isn't one of the project's allowed senders", from)
 	}
 	total := 0
 	for _, list := range []struct {
@@ -195,6 +202,36 @@ func Address(s string) (string, error) {
 		return "", fmt.Errorf("%q is not a valid email address", s)
 	}
 	return a.Address[:at+1] + strings.ToLower(a.Address[at+1:]), nil
+}
+
+// SenderEntry checks one allowed-sender entry, a bare address such as
+// "acme@notify.example.com" or a domain such as "acme.com", and returns it in
+// lowercase. A domain entry allows that domain only, not its subdomains.
+func SenderEntry(s string) (string, error) {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if !strings.Contains(s, "@") {
+		if !ValidDomain(s) {
+			return "", fmt.Errorf("%q is not an email address or a domain such as example.com", s)
+		}
+		return s, nil
+	}
+	addr, err := Address(s)
+	if err != nil || addr != s {
+		return "", fmt.Errorf("%q is not a bare email address such as news@example.com", s)
+	}
+	return s, nil
+}
+
+// SenderAllowed reports whether the bare address addr (from Address) matches
+// one of the entries (from SenderEntry). Matching ignores case.
+func SenderAllowed(addr string, entries []string) bool {
+	addr = strings.ToLower(addr)
+	for _, e := range entries {
+		if e == addr || e == Domain(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 // Domain returns the domain of a bare address from Address.

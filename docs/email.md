@@ -9,11 +9,85 @@ Services connected to Synapse can send email without integrating an email provid
 
 The email format belongs to Synapse, not to a provider. Services never see which provider sends their email, so the provider can change without changing any service. Today the provider is [Resend](https://resend.com).
 
-## Set it up
+## Two ways to send
+
+| | Platform account | The project's own account |
+|---|---|---|
+| Resend account and key | Synapse's, set once in the environment | The project's, on its connection |
+| Sending domain | One of Synapse's verified domains | The project's own domain |
+| Set up by | An admin switches it on per project | The project, alone |
+| Connection | `email_out` **without** a secret | `email_out` with `secret.api_key` |
+
+Most services should use the **platform account**: no Resend setup per service, and when Synapse's provider changes, they move with it. A project that must send from its own domain under its own Resend account uses its own key. Both can exist side by side, even in one project.
 
 You need a project and an API key first; see [Getting started](getting-started.md).
 
-Everything about sending email is set on the connection, not in Synapse's environment: the sender address (and so the domain), the Resend API key and the allowed recipient domains. Each project brings its own Resend account and sender. There is nothing to add to `.env`.
+## The platform account
+
+### Configure it (once)
+
+Set the account in Synapse's environment (see [Configuration](configuration.md#email)) and restart:
+
+```sh
+SYNAPSE_PLATFORM_EMAIL_PROVIDER=resend
+SYNAPSE_PLATFORM_EMAIL_API_KEY=re_…
+```
+
+In Resend, create the key with **sending access** only, and limit it to the domains Synapse sends from. Verify those domains in Resend. Without these variables there is no platform account, and every `email_out` connection needs its own key.
+
+### Let a project use it
+
+An admin switches it on per project and lists the senders the project may use:
+
+```sh
+curl -H "$ADMIN" -X PATCH localhost:8080/v1/admin/projects/<project id> -d '{
+  "platform_email": true,
+  "allowed_senders": ["acme@notify.example.com"]
+}'
+```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `platform_email` | `false` | The project may send through the platform account. |
+| `allowed_senders` | `[]` | The addresses or domains the project's emails may come from. A domain allows that domain only, not its subdomains (list them separately). Required for the platform account. |
+
+Only admins can change these; a project's own API key can read them (`GET /v1/project`) but not change them. That is what keeps tenants apart on a shared account: the key can send from any domain verified in it, so Synapse checks every email's `from` against the project's `allowed_senders` before it's sent. Give each tenant its own address (or subdomain), so no tenant can send as another.
+
+### Connect
+
+The project then creates an `email_out` connection **without** a secret, and a route to it as in step 3 below:
+
+```sh
+curl -H "$KEY" -X POST localhost:8080/v1/connections -d '{
+  "name": "email", "kind": "email_out",
+  "config": { "provider": "resend", "from": "Acme <acme@notify.example.com>", "reply_to": ["support@acme.com"] }
+}'
+```
+
+This is refused unless the project has `platform_email` on and at least one allowed sender. If an admin switches `platform_email` off later, the project's emails fail at once (not retried), with the reason in the timeline.
+
+### Each tenant still has its own look
+
+On the shared account, a tenant keeps its own:
+
+- **sender name**: `"Acme <acme@notify.example.com>"` shows as *Acme* in the inbox;
+- **reply address**: `reply_to` can be any address, such as `support@acme.com`, so answers go to the tenant;
+- **content**: subject, text and HTML come from the tenant's service;
+- **statistics**: every email carries a `tenant` tag with the project's slug.
+
+### A tenant that wants its own domain
+
+To send as `@acme.com` while staying on the platform account, verify `acme.com` (or a subdomain such as `mail.acme.com`) in Synapse's Resend account (the tenant adds the DNS records Resend shows), then add it to the tenant's allowed senders:
+
+```sh
+curl -H "$ADMIN" -X PATCH localhost:8080/v1/admin/projects/<project id> -d '{ "allowed_senders": ["acme.com"] }'
+```
+
+Or the tenant uses its own Resend account, as below.
+
+## The project's own account
+
+The sender address (and so the domain), the Resend key and the allowed recipient domains are set on the connection. The project's `allowed_senders`, when an admin has set them, apply here too.
 
 1. In Resend, verify the domain you send from, and create an API key. A key with **sending access** only is enough. To try it before verifying a domain, see [below](#try-it-before-you-verify-a-domain).
 2. Create an `email_out` connection with the key:
@@ -47,7 +121,7 @@ Everything about sending email is set on the connection, not in Synapse's enviro
 | `allowed_recipient_domains` | Optional. When set, emails can only go to these domains (exact match; list subdomains separately). Use it when the services sending through the connection should only reach known domains. |
 | `timeout_sec` | How long to wait for the provider (default 10). |
 
-The API key is the connection's secret. It's encrypted, and never shown by the API, the dashboard or the [AI agent tools](ai-agents.md).
+The API key is the connection's secret. It's encrypted, and never shown by the API, the dashboard or the [AI agent tools](ai-agents.md). Neither is the platform account's key.
 
 ## Send an email
 
@@ -84,6 +158,7 @@ Synapse adds a `tenant` tag with the project's slug to every email, so Resend's 
 - **Temporary problems are retried** with the usual [backoff](delivery.md): Resend being down (5xx), rate limits and quotas (429).
 - **Problems that retrying can't fix fail at once**, without using up the other attempts:
     - an email that doesn't match the format, such as a missing subject or a recipient domain that isn't allowed (the email never reaches Resend);
+    - a `from` that isn't one of the project's `allowed_senders`, or a connection without a key in a project that may no longer use the platform account (the email never reaches Resend);
     - Resend refusing it, for example because the sender's domain isn't verified or the API key is wrong.
 - **Everything is in the event's timeline:** each attempt with Resend's answer, including the email's ID in Resend, or its error message.
 
@@ -112,6 +187,8 @@ curl -H "$KEY" -X POST localhost:8080/v1/connections -d '{
   "secret": { "api_key": "re_…" }
 }'
 ```
+
+To try the platform account the same way, put the key in `SYNAPSE_PLATFORM_EMAIL_API_KEY` instead, give the project `"allowed_senders": ["onboarding@resend.dev"]` and `"platform_email": true`, and leave out the connection's `secret`.
 
 Add the route as above, then send an email `to` your own Resend sign-up address, or to one of the test addresses below. Check the result in the event's timeline (`GET /v1/events/{id}`), in your inbox, and under **Emails** in Resend, where it carries the `tenant` tag.
 

@@ -64,7 +64,14 @@ func TestSpecExamplesWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := newAPI(t)
-	key := a.newProjectKey()
+	projectID, key := a.newProject()
+
+	// Changing a project's email settings.
+	p := a.must(a.do("PATCH", "/v1/admin/projects/"+projectID, adminToken,
+		requestExample(t, doc, "/v1/admin/projects/{id}", "patch", "platformEmail")), 200)
+	if p.body["platform_email"] != true {
+		t.Fatalf("project = %v", p.body)
+	}
 
 	// Creating a connection (the http_out example; nothing listens on its port).
 	conn := a.must(a.do("POST", "/v1/connections", key, requestExample(t, doc, "/v1/connections", "post", "httpOut")), 201)

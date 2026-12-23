@@ -21,6 +21,27 @@ type Config struct {
 	RunWorkers       bool // run background loops (delivery, polling) in this process
 	DeliveryWorkers  int  // concurrent deliveries in this process; 0 turns delivery off here
 	BlockPrivateURLs bool // refuse outgoing requests to private addresses (SSRF guard)
+
+	PlatformEmail PlatformEmail // Synapse's shared email account; may be off
+}
+
+// PlatformEmail is the email account Synapse owns, used by email_out
+// connections without a key of their own, in projects allowed to use it.
+// Both fields are set, or neither (then it's off).
+type PlatformEmail struct {
+	Provider string // "resend"
+	APIKey   string
+}
+
+// Enabled reports whether a platform email account is configured.
+func (p PlatformEmail) Enabled() bool { return p.APIKey != "" }
+
+// String keeps the key out of logs and error messages.
+func (p PlatformEmail) String() string {
+	if !p.Enabled() {
+		return "off"
+	}
+	return p.Provider
 }
 
 // MinAdminTokenLen keeps the admin token out of guessing range.
@@ -65,6 +86,7 @@ func Load(getenv func(string) string) (Config, error) {
 		RunWorkers:       r.boolean("SYNAPSE_RUN_WORKERS", true),
 		DeliveryWorkers:  r.intRange("SYNAPSE_DELIVERY_WORKERS", 4, 0, 256),
 		BlockPrivateURLs: r.boolean("SYNAPSE_BLOCK_PRIVATE_URLS", false),
+		PlatformEmail:    r.platformEmail(),
 	}
 	if len(r.errs) > 0 {
 		return Config{}, fmt.Errorf("invalid configuration:\n%w", errors.Join(r.errs...))
@@ -150,6 +172,27 @@ func (r *reader) key32(key string) []byte {
 		return nil
 	}
 	return b
+}
+
+// platformEmail reads SYNAPSE_PLATFORM_EMAIL_PROVIDER and _API_KEY. Errors
+// never include the key.
+func (r *reader) platformEmail() PlatformEmail {
+	const provKey, apiKey = "SYNAPSE_PLATFORM_EMAIL_PROVIDER", "SYNAPSE_PLATFORM_EMAIL_API_KEY"
+	p := PlatformEmail{Provider: r.get(provKey, ""), APIKey: r.get(apiKey, "")}
+	switch {
+	case p.Provider == "" && p.APIKey == "":
+		return PlatformEmail{}
+	case p.Provider == "" || p.APIKey == "":
+		r.fail("%s and %s must be set together", provKey, apiKey)
+		return PlatformEmail{}
+	case p.Provider != "resend":
+		r.fail("%s must be resend, got %q", provKey, p.Provider)
+		return PlatformEmail{}
+	case !strings.HasPrefix(p.APIKey, "re_") || len(p.APIKey) < 16 || strings.ContainsAny(p.APIKey, " \t\r\n"):
+		r.fail("%s must be a Resend API key (re_...)", apiKey)
+		return PlatformEmail{}
+	}
+	return p
 }
 
 func (r *reader) hostPort(key string) string {
