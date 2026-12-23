@@ -4,12 +4,14 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"synapse/internal/connection"
 	"synapse/internal/filter"
@@ -35,6 +37,50 @@ func verifyWebhook(cfg connection.WebhookInConfig, key string, r *http.Request, 
 		}
 		a, b := sha256.Sum256([]byte(strings.TrimSpace(token))), sha256.Sum256([]byte(key))
 		return subtle.ConstantTimeCompare(a[:], b[:]) == 1
+	case connection.AuthSvix:
+		return verifySvix(key, r.Header, body, time.Now())
+	}
+	return false
+}
+
+// SvixTolerance is how far a Svix timestamp may be from now, either way, so
+// a captured request can't be replayed later.
+const SvixTolerance = 5 * time.Minute
+
+// verifySvix checks a Svix-signed webhook (used by Resend and others): an
+// HMAC-SHA256 of "<svix-id>.<svix-timestamp>.<body>" keyed with the secret's
+// base64 part after "whsec_". svix-signature holds space-separated
+// "v1,<base64>" entries; during a secret rotation there are several, and one
+// match is enough.
+func verifySvix(secret string, h http.Header, body []byte, now time.Time) bool {
+	id, ts, sigs := h.Get("svix-id"), h.Get("svix-timestamp"), h.Get("svix-signature")
+	if id == "" || ts == "" || sigs == "" {
+		return false
+	}
+	sec, err := strconv.ParseInt(ts, 10, 64)
+	if err != nil {
+		return false
+	}
+	if d := now.Sub(time.Unix(sec, 0)); d > SvixTolerance || d < -SvixTolerance {
+		return false
+	}
+	key, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(secret, connection.SvixSecretPrefix))
+	if err != nil || len(key) == 0 {
+		return false
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(id + "." + ts + "."))
+	mac.Write(body)
+	want := mac.Sum(nil)
+	for entry := range strings.FieldsSeq(sigs) {
+		version, sig, ok := strings.Cut(entry, ",")
+		if !ok || version != "v1" {
+			continue
+		}
+		got, err := base64.StdEncoding.DecodeString(sig)
+		if err == nil && hmac.Equal(got, want) {
+			return true
+		}
 	}
 	return false
 }

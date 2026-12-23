@@ -23,6 +23,8 @@ func TestNormalizeConfigDefaults(t *testing.T) {
 			`{"auth":"hmac_sha256","signature_header":"X-Signature","event_type":"app.order.created"}`},
 		{KindWebhookIn, `{"auth":"token","event_type_path":"type","idempotency_path":"id"}`,
 			`{"auth":"token","event_type_path":"type","idempotency_path":"id"}`},
+		{KindWebhookIn, `{"auth":"svix","event_type_path":"type","event_type_prefix":"resend.","idempotency_header":"svix-id"}`,
+			`{"auth":"svix","event_type_path":"type","event_type_prefix":"resend.","idempotency_header":"svix-id"}`},
 		{KindWebhookIn, `{"auth":"hmac_sha256","signature_header":"X-Hub-Signature-256","event_type_header":"X-GitHub-Event","event_type_prefix":"github.","idempotency_header":"X-GitHub-Delivery"}`,
 			`{"auth":"hmac_sha256","signature_header":"X-Hub-Signature-256","event_type_header":"X-GitHub-Event","event_type_prefix":"github.","idempotency_header":"X-GitHub-Delivery"}`},
 		{KindPollHTTP, `{"list_url":"http://127.0.0.1:7400/api/runs","id_path":"id","event_type":"entropy.run.finished",
@@ -65,6 +67,8 @@ func TestNormalizeConfigRejects(t *testing.T) {
 		{KindHTTPOut, `{"url":"https://h","timeout_sec":61}`, "config.timeout_sec"},
 		{KindWebhookIn, `{"auth":"basic","event_type":"e"}`, "config.auth"},
 		{KindWebhookIn, `{"auth":"token","signature_header":"X-S","event_type":"e"}`, "config.signature_header"},
+		{KindWebhookIn, `{"auth":"svix","signature_header":"X-S","event_type":"e"}`, "config.signature_header"},
+		{KindWebhookIn, `{"auth":"svix256","event_type":"e"}`, "config.auth"},
 		{KindWebhookIn, `{"auth":"hmac_sha256","signature_header":"Bad Header","event_type":"e"}`, "config.signature_header"},
 		{KindWebhookIn, `{"auth":"token"}`, "config.event_type"},
 		{KindWebhookIn, `{"auth":"token","event_type":"e","event_type_path":"type"}`, "config.event_type"},
@@ -173,6 +177,30 @@ func TestValidateSecret(t *testing.T) {
 		_, err := ValidateSecret(tc.kind, json.RawMessage(tc.in))
 		if got := fieldOf(err); got != tc.field {
 			t.Errorf("%s %s: field = %q (err %v), want %q", tc.kind, tc.in, got, err, tc.field)
+		}
+	}
+}
+
+func TestCheckSecretFits(t *testing.T) {
+	svix := json.RawMessage(`{"auth":"svix","event_type":"e"}`)
+	hmacCfg := json.RawMessage(`{"auth":"hmac_sha256","event_type":"e"}`)
+	good := []byte(`{"key":"whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"}`)
+	for name, c := range map[string]struct {
+		kind   Kind
+		cfg    json.RawMessage
+		secret []byte
+		field  string
+	}{
+		"svix with whsec":       {KindWebhookIn, svix, good, ""},
+		"svix with a plain key": {KindWebhookIn, svix, []byte(`{"key":"0123456789abcdef-plain"}`), "secret.key"},
+		"svix, not base64":      {KindWebhookIn, svix, []byte(`{"key":"whsec_not!base64!at!all!"}`), "secret.key"},
+		"svix, key too short":   {KindWebhookIn, svix, []byte(`{"key":"whsec_c2hvcnQ="}`), "secret.key"},
+		"hmac with anything":    {KindWebhookIn, hmacCfg, []byte(`{"key":"0123456789abcdef-plain"}`), ""},
+		"no secret":             {KindWebhookIn, svix, nil, ""},
+		"other kind":            {KindHTTPOut, json.RawMessage(`{"url":"http://h/x"}`), []byte(`{}`), ""},
+	} {
+		if got := fieldOf(CheckSecretFits(c.kind, c.cfg, c.secret)); got != c.field {
+			t.Errorf("%s: field %q, want %q", name, got, c.field)
 		}
 	}
 }
