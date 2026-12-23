@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"synapse/internal/connection"
+	"synapse/internal/email"
 	"synapse/internal/filter"
 	"synapse/internal/platform/httpx"
 	"synapse/internal/project"
@@ -112,8 +113,13 @@ func (h *Handler) validate(ctx context.Context, rt *Route) error {
 	if err != nil {
 		return err
 	}
-	if dst.Kind != connection.KindHTTPOut {
-		return invalid("destination_connection_id", "must be an http_out connection, not %s", dst.Kind)
+	if !dst.Kind.Outbound() {
+		return invalid("destination_connection_id", "must be an http_out or email_out connection, not %s", dst.Kind)
+	}
+	// An email_out destination can only send email.send events; any other
+	// event would fail at delivery, so say so now.
+	if dst.Kind == connection.KindEmailOut && (rt.EventType == nil || *rt.EventType != email.EventType) {
+		return invalid("event_type", "must be %s for an email_out destination", email.EventType)
 	}
 	return nil
 }

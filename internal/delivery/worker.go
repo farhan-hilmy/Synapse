@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/rand/v2"
@@ -17,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"synapse/internal/connection"
+	"synapse/internal/email"
 	"synapse/internal/platform/secrets"
 )
 
@@ -28,6 +30,7 @@ type Options struct {
 	BaseDelay    time.Duration // first retry delay (default 10 s)
 	MaxDelay     time.Duration // retry delay cap (default 1 h)
 	ReapInterval time.Duration // how often expired leases are reclaimed (default 15 s)
+	ResendURL    string        // Resend's API (default email.ResendURL); tests point it elsewhere
 }
 
 func (o *Options) defaults() {
@@ -44,6 +47,9 @@ func (o *Options) defaults() {
 	set(&o.BaseDelay, 10*time.Second)
 	set(&o.MaxDelay, time.Hour)
 	set(&o.ReapInterval, 15*time.Second)
+	if o.ResendURL == "" {
+		o.ResendURL = email.ResendURL
+	}
 }
 
 type connections interface {
@@ -127,13 +133,16 @@ type envelope struct {
 	Payload    json.RawMessage `json:"payload"`
 }
 
+// failure is an attempt that ended in error after starting at start.
+func failure(start time.Time, outcome Outcome, msg string) attemptResult {
+	return attemptResult{StartedAt: start, Duration: time.Since(start), Outcome: outcome, Error: msg}
+}
+
 // send makes one attempt. It never returns an error: every failure becomes a
 // recorded outcome.
 func (p *Pool) send(ctx context.Context, j *job) attemptResult {
 	start := time.Now()
-	fail := func(outcome Outcome, msg string) attemptResult {
-		return attemptResult{StartedAt: start, Duration: time.Since(start), Outcome: outcome, Error: msg}
-	}
+	fail := func(outcome Outcome, msg string) attemptResult { return failure(start, outcome, msg) }
 
 	if j.DestinationConnectionID == nil {
 		return fail(OutcomePermanent, "destination connection was deleted")
@@ -148,6 +157,18 @@ func (p *Pool) send(ctx context.Context, j *job) attemptResult {
 	if !conn.Enabled {
 		return fail(OutcomeRetryable, "destination connection is disabled")
 	}
+	switch conn.Kind {
+	case connection.KindHTTPOut:
+		return p.sendHTTP(ctx, j, conn, start)
+	case connection.KindEmailOut:
+		return p.sendEmail(ctx, j, conn, start)
+	}
+	return fail(OutcomePermanent, fmt.Sprintf("destination is a %s connection, which can't receive deliveries", conn.Kind))
+}
+
+// sendHTTP POSTs the delivery envelope to an http_out destination.
+func (p *Pool) sendHTTP(ctx context.Context, j *job, conn connection.Connection, start time.Time) attemptResult {
+	fail := func(outcome Outcome, msg string) attemptResult { return failure(start, outcome, msg) }
 	var cfg connection.HTTPOutConfig
 	if err := json.Unmarshal(conn.Config, &cfg); err != nil {
 		return fail(OutcomePermanent, "destination config is unreadable: "+err.Error())

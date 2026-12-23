@@ -30,6 +30,10 @@ func TestNormalizeConfigDefaults(t *testing.T) {
 			`{"list_url":"http://127.0.0.1:7400/api/runs","items_path":"","id_path":"id","ready":[{"path":"state","op":"eq","value":"done"}],"detail_url":"http://127.0.0.1:7400/api/runs/{id}","event_type":"entropy.run.finished","interval_sec":30,"timeout_sec":10}`},
 		{KindHTTPOut, `{"url":"https://ops.example.com/hook"}`,
 			`{"url":"https://ops.example.com/hook","timeout_sec":10}`},
+		{KindEmailOut, `{"provider":"resend"}`,
+			`{"provider":"resend","allowed_recipient_domains":[],"timeout_sec":10}`},
+		{KindEmailOut, `{"provider":"resend","from":"Acme <a@Acme.com>","reply_to":["s@acme.com"],"allowed_recipient_domains":[" Example.COM "]}`,
+			`{"provider":"resend","from":"Acme \u003ca@Acme.com\u003e","reply_to":["s@acme.com"],"allowed_recipient_domains":["example.com"],"timeout_sec":10}`},
 	}
 	for _, tc := range cases {
 		got, err := NormalizeConfig(tc.kind, json.RawMessage(tc.in))
@@ -78,6 +82,13 @@ func TestNormalizeConfigRejects(t *testing.T) {
 		{KindPollHTTP, poll(`,"interval_sec":1`), "config.interval_sec"},
 		{KindPollHTTP, poll(`,"items_path":".bad"`), "config.items_path"},
 		{KindPollHTTP, poll(`,"ready":[{"path":"state","op":"gt","value":1}]`), "config.ready"},
+		{KindEmailOut, `{}`, "config.provider"},
+		{KindEmailOut, `{"provider":"smtp"}`, "config.provider"},
+		{KindEmailOut, `{"provider":"resend","from":"not an address"}`, "config.from"},
+		{KindEmailOut, `{"provider":"resend","reply_to":["ok@a.com","bad"]}`, "config.reply_to[1]"},
+		{KindEmailOut, `{"provider":"resend","allowed_recipient_domains":["localhost"]}`, "config.allowed_recipient_domains[0]"},
+		{KindEmailOut, `{"provider":"resend","allowed_recipient_domains":["@a.com"]}`, "config.allowed_recipient_domains[0]"},
+		{KindEmailOut, `{"provider":"resend","api_key":"re_x"}`, "config"},
 		{"smtp", `{}`, "kind"},
 	}
 	for _, tc := range cases {
@@ -134,6 +145,7 @@ func TestValidateSecret(t *testing.T) {
 		{KindPollHTTP, `{"headers":{"Authorization":"Bearer x"}}`},
 		{KindPollHTTP, `{}`},
 		{KindHTTPOut, `{"signing_key":"0123456789abcdef","headers":{"X-Api-Key":"k"}}`},
+		{KindEmailOut, `{"api_key":"re_0123456789abcdef"}`},
 	}
 	for _, tc := range ok {
 		if _, err := ValidateSecret(tc.kind, json.RawMessage(tc.in)); err != nil {
@@ -152,6 +164,10 @@ func TestValidateSecret(t *testing.T) {
 		{KindHTTPOut, `{"headers":{"synapse-event-id":"x"}}`, "secret.headers"},
 		{KindPollHTTP, `{"headers":{"Bad Name":"x"}}`, "secret.headers"},
 		{KindPollHTTP, `{"headers":{"X-A":"line\nbreak"}}`, "secret.headers"},
+		{KindEmailOut, `{}`, "secret.api_key"},
+		{KindEmailOut, `{"api_key":"sk_0123456789abcdef"}`, "secret.api_key"},
+		{KindEmailOut, `{"api_key":"re_short"}`, "secret.api_key"},
+		{KindEmailOut, `{"api_key":"re_0123456789 abcdef"}`, "secret.api_key"},
 	}
 	for _, tc := range bad {
 		_, err := ValidateSecret(tc.kind, json.RawMessage(tc.in))

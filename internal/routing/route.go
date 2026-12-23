@@ -1,5 +1,5 @@
 // Package routing owns routes: rules that send matching events from a source
-// to an http_out destination (ARCHITECTURE.md §3, §7.4).
+// to an http_out or email_out destination (ARCHITECTURE.md §3, §7.4).
 package routing
 
 import (

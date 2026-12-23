@@ -110,7 +110,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) error {
 		return apiError(err)
 	}
 	if !req.Kind.Valid() {
-		return httpx.ValidationFailed("kind", "kind must be one of webhook_in, poll_http, http_out")
+		return httpx.ValidationFailed("kind", "kind must be one of "+KindsList)
 	}
 	cfg, err := NormalizeConfig(req.Kind, req.Config)
 	if err != nil {

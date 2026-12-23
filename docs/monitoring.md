@@ -32,7 +32,7 @@ Every step Synapse takes is recorded, so "what happened to this event?" always h
 
 What's reported depends on the kind:
 - `poll_http`: poll counts, failures, warnings, new items, and p50/p95 duration.
-- `http_out`: successful and retried attempts, dead deliveries, and p50/p95 duration.
+- `http_out` and `email_out`: successful and retried attempts, dead deliveries, and p50/p95 duration.
 - `webhook_in`: events received. It's `healthy` while events arrive.
 
 Every kind also gets `last_success_at` and `last_error`. A poll's `last_warning` (items may have been missed) is shown, but doesn't change the status.

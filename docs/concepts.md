@@ -3,7 +3,7 @@
 ```
                 ┌──────────────────── Project (isolation boundary, API keys) ────────────────────┐
  webhook_in ───►│                                                                                │
- POST /events ─►│  Event ──(routes: source + type + filter)──► Delivery ──► http_out destination │
+ POST /events ─►│  Event ──(routes: source + type + filter)──► Delivery ──► http_out / email_out │
  poll_http ────►│    stored once, deduplicated                  retried, every attempt recorded  │
                 │                                                                                │
                 │  Export ──► file in object storage     Health, timeline, summary report        │
@@ -16,13 +16,14 @@ The isolation boundary. Every connection, route, event and export belongs to one
 
 ## Connection
 
-A configured endpoint of an outside application. There are three kinds:
+A configured endpoint of an outside application. There are four kinds:
 
 | Kind | Direction | Use it when |
 |---|---|---|
 | `webhook_in` | in | The application can send webhooks to Synapse. |
 | `poll_http` | in | It can't; Synapse polls its REST API instead. |
-| `http_out` | out | A destination Synapse delivers events to. |
+| `http_out` | out | A destination Synapse delivers events to over HTTP. |
+| `email_out` | out | A destination that sends `email.send` events as email. See [Sending email](email.md). |
 
 Connections hold settings (`config`) and, optionally, credentials (`secret`). Secrets are encrypted at rest and never returned by the API. See [Connections](connections.md).
 
