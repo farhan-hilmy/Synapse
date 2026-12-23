@@ -1,9 +1,10 @@
 // Package connection owns connections: the configured endpoints of outside
-// applications (ARCHITECTURE.md §3, §7). There are three kinds:
+// applications (ARCHITECTURE.md §3, §7). There are four kinds:
 //
 //	webhook_in  the application POSTs events to Synapse
 //	poll_http   Synapse polls the application's REST API
-//	http_out    a destination Synapse delivers events to
+//	http_out    a destination Synapse delivers events to over HTTP
+//	email_out   a destination that sends email.send events as email
 package connection
 
 import (
@@ -21,14 +22,19 @@ const (
 	KindWebhookIn Kind = "webhook_in"
 	KindPollHTTP  Kind = "poll_http"
 	KindHTTPOut   Kind = "http_out"
+	KindEmailOut  Kind = "email_out"
 )
 
-func (k Kind) Valid() bool {
-	return k == KindWebhookIn || k == KindPollHTTP || k == KindHTTPOut
-}
+// KindsList is the valid kinds, for error messages.
+const KindsList = "webhook_in, poll_http, http_out, email_out"
+
+func (k Kind) Valid() bool { return k.Inbound() || k.Outbound() }
 
 // Inbound reports whether events can come from this kind of connection.
 func (k Kind) Inbound() bool { return k == KindWebhookIn || k == KindPollHTTP }
+
+// Outbound reports whether this kind of connection is a destination.
+func (k Kind) Outbound() bool { return k == KindHTTPOut || k == KindEmailOut }
 
 // Connection is a configured endpoint. Config is the validated, normalised
 // JSON for its kind (defaults filled in). The secret is sealed and never

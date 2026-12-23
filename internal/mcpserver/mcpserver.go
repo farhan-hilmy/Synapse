@@ -56,7 +56,8 @@ var _ API = (*client.Client)(nil)
 
 const instructions = `Synapse is an integration platform. Connections are the endpoints of outside
 applications: webhook_in and poll_http bring events in, http_out sends them
-out. Routes decide which events go to which http_out destination; each match
+out over HTTP, and email_out sends email.send events as email. Routes decide
+which events go to which destination; each match
 is a delivery, retried with backoff until it succeeds or runs out of attempts
 ("dead"). An event is "delivered" when all its deliveries succeeded, "failed"
 when one is dead, "pending" while work remains, and "no_route" when nothing
@@ -87,7 +88,7 @@ func New(api API, opts Options) *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{Name: "get_connection", Annotations: readOnly,
 		Description: "One connection with its health over a time window: healthy, degraded, down or unknown, the last success and error, and counts of events, polls or deliveries."}, t.getConnection)
 	mcp.AddTool(s, &mcp.Tool{Name: "list_routes", Annotations: readOnly,
-		Description: "List the project's routes, newest first. A route sends matching events (by source, event type and filter) to an http_out destination."}, t.listRoutes)
+		Description: "List the project's routes, newest first. A route sends matching events (by source, event type and filter) to an http_out or email_out destination."}, t.listRoutes)
 	mcp.AddTool(s, &mcp.Tool{Name: "list_events", Annotations: readOnly,
 		Description: "List events, newest first, without payloads. Filter by type, status, source connection and time range."}, t.listEvents)
 	mcp.AddTool(s, &mcp.Tool{Name: "get_event", Annotations: readOnly,

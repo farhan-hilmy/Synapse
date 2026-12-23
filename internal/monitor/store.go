@@ -198,7 +198,7 @@ type Health struct {
 	Window        string          `json:"window"`
 	Events        *EventStats     `json:"events"`     // inbound connections
 	Polls         *PollStats      `json:"polls"`      // poll_http
-	Deliveries    *DeliveryStats  `json:"deliveries"` // http_out
+	Deliveries    *DeliveryStats  `json:"deliveries"` // http_out, email_out
 }
 
 type LastError struct {
@@ -258,7 +258,7 @@ func (s *Store) ConnectionHealth(ctx context.Context, projectID, id uuid.UUID, w
 	switch h.Kind {
 	case connection.KindPollHTTP:
 		a, err = s.pollHealth(ctx, &h, id, since)
-	case connection.KindHTTPOut:
+	case connection.KindHTTPOut, connection.KindEmailOut:
 		a, err = s.deliveryHealth(ctx, &h, id, since)
 	case connection.KindWebhookIn:
 		// A webhook only receives; it is healthy when events arrive.

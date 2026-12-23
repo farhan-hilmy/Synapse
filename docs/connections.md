@@ -3,7 +3,7 @@
 A connection is a configured endpoint of an outside application. Create one with `POST /v1/connections`:
 
 ```json
-{ "name": "…", "kind": "webhook_in | poll_http | http_out", "config": { … }, "secret": { … } }
+{ "name": "…", "kind": "webhook_in | poll_http | http_out | email_out", "config": { … }, "secret": { … } }
 ```
 
 - `config` is validated for its kind, and stored with defaults filled in. An invalid field answers `422` and names the field, e.g. `config.list_url`.
@@ -99,6 +99,20 @@ If more items become ready between two polls than the list shows at once, some w
 ```
 
 Both secret fields are optional. With a `signing_key`, every delivery carries a `Synapse-Signature` header; see [verifying deliveries](delivery.md#verifying-a-delivery). Secret headers can't override `Content-Type`, `Host` or `Synapse-*`.
+
+## `email_out`: send email
+
+A destination that sends `email.send` events as email, through Resend. Its secret, the Resend API key, is required.
+
+```json
+{
+  "kind": "email_out",
+  "config": { "provider": "resend", "from": "Acme <notifications@acme.com>", "reply_to": ["support@acme.com"] },
+  "secret": { "api_key": "re_…" }
+}
+```
+
+See [Sending email](email.md) for the email format and how sending works.
 
 ## Outgoing requests and private addresses
 

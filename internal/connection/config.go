@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/net/http/httpguts"
 
+	"synapse/internal/email"
 	"synapse/internal/filter"
 )
 
@@ -96,6 +97,21 @@ type HTTPOutSecret struct {
 	Headers    map[string]string `json:"headers,omitempty"`
 }
 
+// EmailOutConfig sends email.send events as email through a provider.
+type EmailOutConfig struct {
+	Provider                string   `json:"provider"`                  // "resend"
+	From                    string   `json:"from,omitempty"`            // default sender
+	ReplyTo                 []string `json:"reply_to,omitempty"`        // default reply-to
+	AllowedRecipientDomains []string `json:"allowed_recipient_domains"` // empty = any
+	TimeoutSec              int      `json:"timeout_sec"`
+}
+
+type EmailOutSecret struct {
+	APIKey string `json:"api_key"`
+}
+
+const ProviderResend = "resend"
+
 const (
 	AuthHMAC  = "hmac_sha256"
 	AuthToken = "token"
@@ -134,8 +150,14 @@ func NormalizeConfig(kind Kind, raw json.RawMessage) (json.RawMessage, error) {
 			err = c.normalize()
 		}
 		v = c
+	case KindEmailOut:
+		var c EmailOutConfig
+		if err = decodeStrict(raw, &c, "config"); err == nil {
+			err = c.normalize()
+		}
+		v = c
 	default:
-		return nil, fieldErr("kind", "must be one of webhook_in, poll_http, http_out")
+		return nil, fieldErr("kind", "must be one of %s", KindsList)
 	}
 	if err != nil {
 		return nil, err
@@ -175,8 +197,18 @@ func ValidateSecret(kind Kind, raw json.RawMessage) ([]byte, error) {
 			err = fieldErr("secret.signing_key", "must be at least %d characters", minSecretKeyLen)
 		}
 		v = s
+	case KindEmailOut:
+		var s EmailOutSecret
+		if err = decodeStrict(raw, &s, "secret"); err == nil {
+			// Resend keys start with re_; catching a pasted wrong value here
+			// beats a 401 on every delivery.
+			if !strings.HasPrefix(s.APIKey, "re_") || len(s.APIKey) < minSecretKeyLen || strings.ContainsAny(s.APIKey, " \t\r\n") {
+				err = fieldErr("secret.api_key", "must be a Resend API key (re_...)")
+			}
+		}
+		v = s
 	default:
-		return nil, fieldErr("kind", "must be one of webhook_in, poll_http, http_out")
+		return nil, fieldErr("kind", "must be one of %s", KindsList)
 	}
 	if err != nil {
 		return nil, err
@@ -185,7 +217,7 @@ func ValidateSecret(kind Kind, raw json.RawMessage) ([]byte, error) {
 }
 
 // SecretRequired reports whether a connection of this kind must have a secret.
-func SecretRequired(kind Kind) bool { return kind == KindWebhookIn }
+func SecretRequired(kind Kind) bool { return kind == KindWebhookIn || kind == KindEmailOut }
 
 func decodeStrict(raw json.RawMessage, dst any, field string) *FieldError {
 	if len(bytes.TrimSpace(raw)) == 0 || string(bytes.TrimSpace(raw)) == "null" {
@@ -342,6 +374,33 @@ var queryParam = regexp.MustCompile(`^[A-Za-z0-9_.\-\[\]]{1,64}$`)
 func (c *HTTPOutConfig) normalize() *FieldError {
 	if err := validateURL("config.url", c.URL); err != nil {
 		return err
+	}
+	return normalizeTimeout(&c.TimeoutSec)
+}
+
+func (c *EmailOutConfig) normalize() *FieldError {
+	if c.Provider != ProviderResend {
+		return fieldErr("config.provider", "must be resend")
+	}
+	if c.From != "" {
+		if _, err := email.Address(c.From); err != nil {
+			return fieldErr("config.from", "%s", err)
+		}
+	}
+	for i, a := range c.ReplyTo {
+		if _, err := email.Address(a); err != nil {
+			return fieldErr(fmt.Sprintf("config.reply_to[%d]", i), "%s", err)
+		}
+	}
+	if c.AllowedRecipientDomains == nil {
+		c.AllowedRecipientDomains = []string{}
+	}
+	for i, d := range c.AllowedRecipientDomains {
+		d = strings.ToLower(strings.TrimSpace(d))
+		if !email.ValidDomain(d) {
+			return fieldErr(fmt.Sprintf("config.allowed_recipient_domains[%d]", i), "%q is not a domain name such as example.com", d)
+		}
+		c.AllowedRecipientDomains[i] = d
 	}
 	return normalizeTimeout(&c.TimeoutSec)
 }

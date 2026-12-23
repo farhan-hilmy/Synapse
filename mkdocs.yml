@@ -13,6 +13,7 @@ nav:
       - Connections: connections.md
       - Routes and delivery: delivery.md
       - Monitoring: monitoring.md
+      - Sending email: email.md
       - Exports: exports.md
       - Use with AI agents: ai-agents.md
   - Operations:

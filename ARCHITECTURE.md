@@ -35,10 +35,11 @@ The MVP has to prove one thing. **Entropy** (the chaos-testing tool) hands its r
 ```
 
 - **Project**: an isolation boundary. Every row has a `project_id`, and every API call is scoped to the project of its API key.
-- **Connection**: a configured endpoint of an outside application. There are three kinds:
+- **Connection**: a configured endpoint of an outside application. There are four kinds:
   - `webhook_in`: the application POSTs to Synapse, authenticated with an HMAC signature or a token.
   - `poll_http`: Synapse polls the application's REST API. This is for applications that can't send webhooks, such as Entropy.
   - `http_out`: a destination Synapse delivers events to, with signed requests.
+  - `email_out`: a destination that sends `email.send` events as email, through a provider (Resend).
 - **Event**: one fact that was received. It is immutable, has a `type` and a JSON `payload`, and is deduplicated by its idempotency key.
 - **Route**: a rule of the form (source connection?, event type?, filter) → destination connection, with its own retry policy.
 - **Delivery**: one event going to one destination. It has a status, an attempt count and the time of the next attempt.
@@ -61,6 +62,7 @@ internal/
   monitor/      event timeline, connection health, summary report
   export/       export jobs, CSV/JSON writers, artifact upload, download
   dashboard/    read-only HTML pages
+  email/        the email.send format, its validation, and providers (Resend)
   client/       Go client for the project API (used by mcpserver)
   mcpserver/    MCP tools over the project API; no database access, only HTTP
   platform/     db (pgx + migrations), crypto (AES-GCM, HMAC), objstore (minio-go), httpx (errors, JSON, pagination), config
@@ -283,7 +285,7 @@ A worker only records an attempt while it still holds the lease (`status = 'in_p
 4. Commit, then respond.
 
 **Delivery attempt**
-- `POST` to the destination URL with the [envelope](#delivery-envelope-what-a-destination-receives). The default timeout is 10 s.
+- `http_out`: `POST` to the destination URL with the [envelope](#delivery-envelope-what-a-destination-receives). The default timeout is 10 s. `email_out`: send the email through the provider (§7.5).
 - Outcomes:
   - `2xx` → `success`.
   - `408`, `429`, `5xx`, network errors and timeouts → `retryable_error`.
@@ -372,6 +374,21 @@ A filter is a list of conditions, joined with AND. `path` is a dotted path. For 
 [{ "path": "payload.verdict", "op": "in", "value": ["failed", "inconclusive"] }]
 ```
 Operators: `eq`, `neq`, `in`, `exists`. An empty list matches everything. Nothing more expressive (OR, regex, transforms) in the MVP.
+
+### 7.5 `email_out`
+```json
+{
+  "kind": "email_out",
+  "config": { "provider": "resend", "from": "Acme <n@acme.com>", "reply_to": ["support@acme.com"],
+              "allowed_recipient_domains": [], "timeout_sec": 10 },
+  "secret": { "api_key": "re_…" }   // required
+}
+```
+Sends `email.send` events; a route to it must have `event_type: email.send`. The payload format (from, to, cc, bcc, reply_to, subject, text, html, headers, tags) belongs to Synapse, not to the provider, so the provider can be replaced without changing any service. It is parsed strictly at delivery time: a payload that doesn't match, or a recipient outside `allowed_recipient_domains`, is a `permanent_error` and never reaches the provider. The package `internal/email` holds the format and the providers.
+
+- **No duplicate emails:** the delivery's ID is the provider's `Idempotency-Key`. Resend keeps keys for 24 hours, longer than the automatic retries of a delivery take (at most about 14 hours with 20 attempts).
+- **Outcomes:** as for `http_out`, plus Resend's `409`: `concurrent_idempotent_requests` (the same key is in flight) is retryable; any other `409` (the key was used for a different email) is permanent.
+- **Tags:** Synapse adds `tenant=<project slug>` to every email. Services can't set that tag.
 
 ### Delivery envelope (what a destination receives)
 ```
@@ -632,6 +649,6 @@ Entropy exposes `GET /api/runs` (the latest runs, newest first) and `GET /api/ru
 
 ## 13. Out of scope for the MVP
 
-Payload transformation or a mapping DSL; OR and regex filters; RabbitMQ or Kafka backends; email and Teams notifications as built-in destinations; scheduled or recurring exports; RBAC and users (there is only an admin token plus project keys); editing configuration from the dashboard; multiple regions; OpenTelemetry export; rate limiting per project.
+Payload transformation or a mapping DSL; OR and regex filters; RabbitMQ or Kafka backends; Teams or chat notifications as built-in destinations (email is `email_out`, §7.5); email templates stored in Synapse; scheduled or recurring exports; RBAC and users (there is only an admin token plus project keys); editing configuration from the dashboard; multiple regions; OpenTelemetry export; rate limiting per project.
 
 Each of these fits the design without a schema rewrite: a new connection `kind`, a new column, or a new worker.

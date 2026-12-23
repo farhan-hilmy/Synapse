@@ -2,7 +2,7 @@
 
 ## Routes
 
-A route sends matching events to an `http_out` destination:
+A route sends matching events to a destination: an `http_out` connection, as here, or an `email_out` connection (see [Sending email](email.md)).
 
 ```json
 {

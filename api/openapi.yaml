@@ -204,7 +204,7 @@ paths:
       description: |
         `config` is validated for the `kind` and stored with defaults filled in.
         `secret` is sealed and never returned; responses show `has_secret`.
-        `webhook_in` connections need a secret.
+        `webhook_in` and `email_out` connections need a secret.
       requestBody:
         required: true
         content:
@@ -238,6 +238,13 @@ paths:
                   kind: webhook_in
                   config: { auth: hmac_sha256, event_type_path: type, idempotency_path: id }
                   secret: { key: webhook-secret-0123456789 }
+              emailOut:
+                summary: Sending email.send events through Resend
+                value:
+                  name: email
+                  kind: email_out
+                  config: { provider: resend, from: "Acme <notifications@acme.com>", reply_to: [support@acme.com] }
+                  secret: { api_key: re_0123456789abcdefghij }
       responses:
         "201": { description: "Created.", content: { application/json: { schema: { $ref: "#/components/schemas/Connection" } } } }
         "409": { $ref: "#/components/responses/Conflict" }
@@ -267,7 +274,7 @@ paths:
       tags: [Connections]
       operationId: updateConnection
       summary: Change a connection
-      description: '`config` is replaced as a whole. `"secret": null` removes the secret (not allowed for `webhook_in`). `kind` can''t change.'
+      description: '`config` is replaced as a whole. `"secret": null` removes the secret (not allowed for `webhook_in` and `email_out`). `kind` can''t change.'
       requestBody:
         required: true
         content:
@@ -324,6 +331,7 @@ paths:
       description: |
         `down` after 3 failures in a row; `degraded` with any failure in the window;
         `healthy` with activity and no failures; `unknown` with no activity.
+        Destinations (`http_out`, `email_out`) report `deliveries`.
       responses:
         "200": { description: "The connection's health.", content: { application/json: { schema: { $ref: "#/components/schemas/Health" } } } }
         "400": { $ref: "#/components/responses/InvalidRequest" }
@@ -336,7 +344,10 @@ paths:
       tags: [Routes]
       operationId: createRoute
       summary: Create a route
-      description: The source must be a `webhook_in` or `poll_http` connection, the destination an `http_out` one, both in the project.
+      description: |
+        The source must be a `webhook_in` or `poll_http` connection, the destination an `http_out` or
+        `email_out` one, both in the project. A route to an `email_out` destination must have
+        `event_type: email.send`.
       requestBody:
         required: true
         content:
@@ -421,11 +432,23 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/IngestRequest" }
+            schema:
+              anyOf:
+                - $ref: "#/components/schemas/IngestRequest"
+                - $ref: "#/components/schemas/EmailSendRequest"
             examples:
               orderCreated:
                 summary: An application event
                 value: { type: app.order.created, payload: { order_id: 42, total: 10.5 } }
+              emailSend:
+                summary: An email to send (see EmailSend)
+                value:
+                  type: email.send
+                  payload:
+                    to: [customer@example.com]
+                    subject: Your receipt
+                    html: "<p>Thanks for order 42</p>"
+                    tags: { kind: receipt }
       responses:
         "202": { description: "Stored.", content: { application/json: { schema: { $ref: "#/components/schemas/IngestResult" } } } }
         "200": { description: "Already received (same idempotency key).", content: { application/json: { schema: { $ref: "#/components/schemas/IngestResult" } } } }
@@ -730,7 +753,7 @@ components:
           properties:
             token: { type: string, description: "Shown only in this response." }
 
-    ConnectionKind: { type: string, enum: [webhook_in, poll_http, http_out] }
+    ConnectionKind: { type: string, enum: [webhook_in, poll_http, http_out, email_out] }
     ConnectionCreate:
       type: object
       required: [name, kind, config]
@@ -744,8 +767,9 @@ components:
             - $ref: "#/components/schemas/WebhookInConfig"
             - $ref: "#/components/schemas/PollHTTPConfig"
             - $ref: "#/components/schemas/HTTPOutConfig"
+            - $ref: "#/components/schemas/EmailOutConfig"
         secret:
-          description: Write-only. `{key}` for `webhook_in`; `{headers}` for `poll_http`; `{signing_key, headers}` for `http_out`.
+          description: Write-only. `{key}` for `webhook_in`; `{headers}` for `poll_http`; `{signing_key, headers}` for `http_out`; `{api_key}` (a Resend key, `re_...`) for `email_out`.
           type: object
         enabled: { type: boolean, default: true }
     Connection:
@@ -813,6 +837,54 @@ components:
       properties:
         url: { type: string, format: uri }
         timeout_sec: { type: integer, minimum: 1, maximum: 60, default: 10 }
+    EmailOutConfig:
+      type: object
+      description: >-
+        Sends email.send events (see EmailSend) as email. The delivery's ID is the provider's
+        idempotency key, so a retry never sends a second email.
+      required: [provider]
+      additionalProperties: false
+      properties:
+        provider: { type: string, enum: [resend] }
+        from: { type: string, description: "Default sender, e.g. `Acme <notifications@acme.com>`." }
+        reply_to: { type: array, items: { type: string }, description: Default reply-to addresses. }
+        allowed_recipient_domains:
+          type: array
+          items: { type: string, examples: [example.com] }
+          description: When not empty, to, cc and bcc may only use these domains (exact match).
+        timeout_sec: { type: integer, minimum: 1, maximum: 60, default: 10 }
+
+    EmailSendRequest:
+      type: object
+      description: An event that an email_out destination sends as email.
+      required: [type, payload]
+      additionalProperties: false
+      properties:
+        type: { type: string, const: email.send }
+        payload: { $ref: "#/components/schemas/EmailSend" }
+    EmailSend:
+      type: object
+      description: >-
+        The payload of an `email.send` event. The format belongs to Synapse, not to a provider.
+        Unknown fields are refused. An email that doesn't match fails its delivery at once,
+        without being retried.
+      required: [to, subject]
+      additionalProperties: false
+      properties:
+        from: { type: string, description: "Defaults to the connection's `from`." }
+        to: { oneOf: [{ type: string }, { type: array, items: { type: string }, minItems: 1 }] }
+        cc: { oneOf: [{ type: string }, { type: array, items: { type: string } }] }
+        bcc: { oneOf: [{ type: string }, { type: array, items: { type: string } }] }
+        reply_to: { oneOf: [{ type: string }, { type: array, items: { type: string } }], description: "Defaults to the connection's `reply_to`." }
+        subject: { type: string, maxLength: 998 }
+        text: { type: string, description: "Set text, html or both. Without text, the provider derives it from the HTML." }
+        html: { type: string }
+        headers: { type: object, additionalProperties: { type: string }, description: "Custom headers. Not From, To, Cc, Bcc, Reply-To, Subject or other headers set from the fields." }
+        tags:
+          type: object
+          maxProperties: 20
+          additionalProperties: { type: string }
+          description: "Names and values: 1–256 ASCII letters, digits, `_` or `-`. `tenant` is set by Synapse to the project's slug."
 
     Condition:
       type: object
@@ -861,7 +933,7 @@ components:
       additionalProperties: false
       properties:
         type: { type: string, pattern: "^[a-z0-9][a-z0-9._-]{0,127}$" }
-        payload: { type: object, description: "At most 1 MiB." }
+        payload: { type: object, description: "At most 1 MiB. For `type: email.send`, see EmailSend." }
     IngestResult:
       type: object
       required: [event_id, status, duplicate]
@@ -1003,7 +1075,7 @@ components:
                 p50_ms: { type: [number, "null"] }
                 p95_ms: { type: [number, "null"] }
         deliveries:
-          description: http_out only.
+          description: http_out and email_out only.
           oneOf:
             - type: "null"
             - type: object
