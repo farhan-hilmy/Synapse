@@ -11,7 +11,11 @@ The email format belongs to Synapse, not to a provider. Services never see which
 
 ## Set it up
 
-1. In Resend, verify the domain you send from, and create an API key. A key with **sending access** only is enough.
+You need a project and an API key first; see [Getting started](getting-started.md).
+
+Everything about sending email is set on the connection, not in Synapse's environment: the sender address (and so the domain), the Resend API key and the allowed recipient domains. Each project brings its own Resend account and sender. There is nothing to add to `.env`.
+
+1. In Resend, verify the domain you send from, and create an API key. A key with **sending access** only is enough. To try it before verifying a domain, see [below](#try-it-before-you-verify-a-domain).
 2. Create an `email_out` connection with the key:
 
     ```sh
@@ -96,5 +100,21 @@ Connection health, the summary report and exports count email deliveries like an
     A dead delivery can be [retried](delivery.md) with `POST /v1/deliveries/{id}/retry`. It keeps its idempotency key, so within 24 hours Resend won't send an email it already sent. After 24 hours, a manual retry sends the email again.
 
 ## Testing
+
+### Try it before you verify a domain
+
+Resend lets every account send from its shared address `onboarding@resend.dev`, but **only to the email address the Resend account was signed up with**. Any other recipient is refused with HTTP 403, which Synapse records as a permanent error.
+
+```sh
+curl -H "$KEY" -X POST localhost:8080/v1/connections -d '{
+  "name": "email", "kind": "email_out",
+  "config": { "provider": "resend", "from": "Synapse <onboarding@resend.dev>" },
+  "secret": { "api_key": "re_…" }
+}'
+```
+
+Add the route as above, then send an email `to` your own Resend sign-up address, or to one of the test addresses below. Check the result in the event's timeline (`GET /v1/events/{id}`), in your inbox, and under **Emails** in Resend, where it carries the `tenant` tag.
+
+### Test addresses
 
 Resend has test addresses that never reach a real inbox: `delivered@resend.dev` (delivered), `bounced@resend.dev` (bounces) and `complained@resend.dev` (marked as spam). They count against your Resend quota. Addresses at `example.com` are refused by Resend.
