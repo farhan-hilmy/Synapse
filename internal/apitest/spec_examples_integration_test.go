@@ -80,7 +80,7 @@ func TestSpecExamplesWork(t *testing.T) {
 	}
 	a.must(a.do("POST", "/v1/routes", key, `{"name":"all","max_attempts":1,"destination_connection_id":"`+conn.str("id")+`"}`), 201)
 	// The other connection examples are valid too.
-	for _, name := range []string{"pollHTTP", "webhookIn", "emailOut"} {
+	for _, name := range []string{"pollHTTP", "webhookIn", "resendStatus", "emailOut"} {
 		a.must(a.do("POST", "/v1/connections", key, requestExample(t, doc, "/v1/connections", "post", name)), 201)
 	}
 	// The email example is a valid event (it goes to the catch-all route here).

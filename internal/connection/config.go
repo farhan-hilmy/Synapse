@@ -2,6 +2,7 @@ package connection
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -32,7 +33,7 @@ func fieldErr(field, format string, a ...any) *FieldError {
 
 // WebhookInConfig: §7.1.
 type WebhookInConfig struct {
-	Auth              string `json:"auth"`                         // "hmac_sha256" or "token"
+	Auth              string `json:"auth"`                         // "hmac_sha256", "token" or "svix"
 	SignatureHeader   string `json:"signature_header,omitempty"`   // hmac only; default X-Signature
 	EventType         string `json:"event_type,omitempty"`         // fixed type, or…
 	EventTypePath     string `json:"event_type_path,omitempty"`    // …read it from the body, or…
@@ -43,7 +44,38 @@ type WebhookInConfig struct {
 }
 
 type WebhookInSecret struct {
-	Key string `json:"key"` // HMAC key, or the bearer token when auth = "token"
+	Key string `json:"key"` // HMAC key, the bearer token (auth "token"), or the whsec_ signing secret (auth "svix")
+}
+
+// SvixSecretPrefix starts a Svix signing secret; the rest is the base64 key.
+const SvixSecretPrefix = "whsec_"
+
+// checkSvixSecret reports whether key is a usable Svix signing secret.
+func checkSvixSecret(key string) *FieldError {
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(key, SvixSecretPrefix))
+	if !strings.HasPrefix(key, SvixSecretPrefix) || err != nil || len(raw) < 16 {
+		return fieldErr("secret.key", "must be a Svix signing secret (whsec_..., as shown in the sender's webhook settings)")
+	}
+	return nil
+}
+
+// CheckSecretFits checks that a webhook_in secret suits the connection's
+// auth: a Svix connection needs a whsec_ secret. Other kinds always fit.
+func CheckSecretFits(kind Kind, config json.RawMessage, secret []byte) error {
+	if kind != KindWebhookIn || secret == nil {
+		return nil
+	}
+	var cfg WebhookInConfig
+	var sec WebhookInSecret
+	if json.Unmarshal(config, &cfg) != nil || json.Unmarshal(secret, &sec) != nil {
+		return nil // both were validated when stored
+	}
+	if cfg.Auth == AuthSvix {
+		if err := checkSvixSecret(sec.Key); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // PollHTTPConfig: §7.2.
@@ -115,6 +147,7 @@ const ProviderResend = "resend"
 const (
 	AuthHMAC  = "hmac_sha256"
 	AuthToken = "token"
+	AuthSvix  = "svix" // Svix-signed webhooks (Resend and others)
 
 	defaultSignatureHeader = "X-Signature"
 	defaultIntervalSec     = 30
@@ -242,12 +275,12 @@ func (c *WebhookInConfig) normalize() *FieldError {
 		if !httpguts.ValidHeaderFieldName(c.SignatureHeader) {
 			return fieldErr("config.signature_header", "is not a valid header name")
 		}
-	case AuthToken:
+	case AuthToken, AuthSvix:
 		if c.SignatureHeader != "" {
 			return fieldErr("config.signature_header", "only applies when auth is hmac_sha256")
 		}
 	default:
-		return fieldErr("config.auth", "must be hmac_sha256 or token")
+		return fieldErr("config.auth", "must be hmac_sha256, token or svix")
 	}
 	sources := 0
 	for _, v := range []string{c.EventType, c.EventTypePath, c.EventTypeHeader} {

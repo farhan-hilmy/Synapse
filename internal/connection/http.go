@@ -133,6 +133,19 @@ func (h *Handler) seal(ctx context.Context, projectID uuid.UUID, kind Kind, id u
 	return h.sealer.Seal(plain, id[:]), nil
 }
 
+// secretFits checks the connection's secret against its config as a whole
+// (CheckSecretFits), so a config change can't leave an unusable secret.
+func (h *Handler) secretFits(c Connection) error {
+	if c.SealedSecret == nil {
+		return nil
+	}
+	plain, err := h.sealer.Open(c.SealedSecret, c.ID[:])
+	if err != nil {
+		return err
+	}
+	return CheckSecretFits(c.Kind, c.Config, plain)
+}
+
 func (h *Handler) create(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
 		Name    string          `json:"name"`
@@ -159,6 +172,9 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) error {
 		Kind: req.Kind, Config: cfg, Enabled: req.Enabled == nil || *req.Enabled,
 	}
 	if c.SealedSecret, err = h.seal(r.Context(), c.ProjectID, c.Kind, c.ID, req.Secret); err != nil {
+		return apiError(err)
+	}
+	if err := h.secretFits(c); err != nil {
 		return apiError(err)
 	}
 	c, err = h.store.Create(r.Context(), c)
@@ -239,6 +255,11 @@ func (h *Handler) patch(w http.ResponseWriter, r *http.Request) error {
 			return httpx.ValidationFailed("enabled", "enabled must be true or false")
 		}
 		c.Enabled = req.Enabled.Value
+	}
+	if req.Config.Set || req.Secret.Set {
+		if err := h.secretFits(c); err != nil {
+			return apiError(err)
+		}
 	}
 	c, err = h.store.Update(r.Context(), c)
 	if err != nil {

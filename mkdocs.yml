@@ -22,6 +22,7 @@ nav:
   - Examples:
       - Entropy (polling): examples/entropy.md
       - GitHub (webhooks): examples/github.md
+      - Resend (email status webhooks): examples/resend.md
   - Reference:
       - API reference: api.md
       - Contributing: contributing.md
