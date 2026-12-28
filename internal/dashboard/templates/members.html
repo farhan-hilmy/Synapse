@@ -1,0 +1,77 @@
+{{define "content"}}
+<div class="crumbs"><a href="/ui/projects">Projects</a> / <a href="/ui/projects/{{.Project.ID}}">{{.Project.Name}}</a> /</div>
+<h1>Members</h1>
+<p class="sub">Owners manage members and API keys, editors also retry deliveries and request exports, viewers only look.</p>
+{{with .Error}}<p class="panel notice error">{{.}}</p>{{end}}
+
+<div class="panel">
+<table>
+  <thead><tr><th>Member</th><th>Role</th><th></th></tr></thead>
+  <tbody>
+  {{range .Members}}
+  <tr>
+    <td>{{if .Name}}{{.Name}} <span class="sub">{{.Email}}</span>{{else}}{{.Email}}{{end}}{{if eq .UserID $.Self}} <span class="sub">(you)</span>{{end}}{{if .Disabled}} <span class="badge s-failed">disabled</span>{{end}}</td>
+    <td>
+      <form class="inline" method="post" action="/ui/projects/{{$.Project.ID}}/members/{{.UserID}}/role">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <label class="vh" for="role-{{.UserID}}">Role of {{.Email}}</label>
+        <select id="role-{{.UserID}}" name="role">
+          {{$r := .Role}}{{range $.Roles}}<option value="{{.}}"{{if eq . $r}} selected{{end}}>{{.}}</option>{{end}}
+        </select>
+        <button type="submit">Change</button>
+      </form>
+    </td>
+    <td class="num">
+      <form class="inline" method="post" action="/ui/projects/{{$.Project.ID}}/members/{{.UserID}}/remove">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <button type="submit">Remove</button>
+      </form>
+    </td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+</div>
+
+{{if .CanInvite}}
+<h2>Invite someone</h2>
+<form class="filters" method="post" action="/ui/projects/{{.Project.ID}}/invitations">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <label class="vh" for="i-email">Email</label>
+  <input id="i-email" name="email" type="email" placeholder="ana@example.com" value="{{.InviteForm.Email}}" required>
+  <label class="vh" for="i-role">Role</label>
+  <select id="i-role" name="role">
+    {{range .Roles}}<option value="{{.}}"{{if eq (print .) $.InviteForm.Role}} selected{{end}}>{{.}}</option>{{end}}
+  </select>
+  <button class="primary" type="submit">Send invitation</button>
+</form>
+<p class="sub">They get an email with a link that signs them in and adds them to this project. It works once, within 7 days.</p>
+
+<h2>Pending invitations</h2>
+<div class="panel">
+{{if .Invitations}}
+<table>
+  <thead><tr><th>Email</th><th>Role</th><th class="hide-sm">Invited by</th><th class="hide-sm">Expires</th><th></th></tr></thead>
+  <tbody>
+  {{range .Invitations}}
+  <tr>
+    <td>{{.Email}}</td>
+    <td>{{.Role}}</td>
+    <td class="hide-sm">{{with .InvitedBy}}{{.}}{{else}}Admin{{end}}</td>
+    <td class="hide-sm">{{when .ExpiresAt}}</td>
+    <td class="num">
+      <form class="inline" method="post" action="/ui/projects/{{$.Project.ID}}/invitations/{{.ID}}/cancel">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <button type="submit">Cancel</button>
+      </form>
+    </td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}<p class="empty">No pending invitations.</p>{{end}}
+</div>
+{{else}}
+<p class="sub mt">Invitations need email sign-in, which is off on this server (see <span class="mono">SYNAPSE_PUBLIC_URL</span> in the configuration docs).</p>
+{{end}}
+{{end}}

@@ -41,6 +41,19 @@ func (s *Store) GetUser(ctx context.Context, id uuid.UUID) (User, error) {
 	return u, err
 }
 
+// EnsureUser returns the user with this (normalized) email, creating an
+// account without a name if there is none. Invitations use it.
+func (s *Store) EnsureUser(ctx context.Context, email string) (User, error) {
+	rows, _ := s.pool.Query(ctx, `
+		WITH ins AS (
+		  INSERT INTO core.users (id, email) VALUES ($1, $2) ON CONFLICT (email) DO NOTHING RETURNING `+userColumns+`)
+		SELECT `+userColumns+` FROM ins
+		UNION ALL
+		SELECT `+userColumns+` FROM core.users WHERE email = $2
+		LIMIT 1`, uuid.Must(uuid.NewV7()), email)
+	return pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[User])
+}
+
 // UserByEmail finds the user with this (normalized) email.
 func (s *Store) UserByEmail(ctx context.Context, email string) (User, error) {
 	rows, _ := s.pool.Query(ctx, `SELECT `+userColumns+` FROM core.users WHERE email = $1`, email)

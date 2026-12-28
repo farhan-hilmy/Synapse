@@ -1,0 +1,14 @@
+{{define "content"}}
+<div class="crumbs"><a href="/ui/projects">Projects</a> / <a href="/ui/projects/{{.Project.ID}}">{{.Project.Name}}</a> / <a href="/ui/projects/{{.Project.ID}}/keys">API keys</a> /</div>
+<h1>Revoke “{{.Key.Name}}”?</h1>
+{{if .Key.RevokedAt}}
+<p class="sub">This key was already revoked on {{when .Key.RevokedAt}}.</p>
+{{else}}
+<p class="sub">Requests with the key <span class="mono">{{.Key.Prefix}}…</span> are refused from the moment you revoke it. This can't be undone.</p>
+<form method="post" action="/ui/projects/{{.Project.ID}}/keys/{{.Key.ID}}/revoke">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <button class="danger" type="submit">Revoke key</button>
+  <a class="cancel" href="/ui/projects/{{.Project.ID}}/keys">Cancel</a>
+</form>
+{{end}}
+{{end}}

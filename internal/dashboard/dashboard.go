@@ -73,7 +73,7 @@ type Handler struct {
 
 func New(svc Services, o Options) (*Handler, error) {
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"login", "link", "projects", "project", "event"} {
+	for _, name := range []string{"login", "link", "projects", "project", "event", "members", "keys", "revoke", "invite"} {
 		t, err := template.New("layout").Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/"+name+".html")
 		if err != nil {
 			return nil, fmt.Errorf("parse %s template: %w", name, err)
@@ -114,6 +114,20 @@ func (h *Handler) Register(mux httpx.Router) {
 	act := func(fn http.HandlerFunc) http.Handler { return secure(cop.Handler(h.auth(h.csrf(fn)))) }
 	mux.Handle("POST /ui/projects/{pid}/events/{eid}/deliveries/{id}/retry", act(h.retry))
 	mux.Handle("POST /ui/projects/{pid}/exports", act(h.requestExport))
+	// Members, invitations and API keys (owners).
+	mux.Handle("GET /ui/projects/{pid}/members", secure(h.auth(h.page(h.members))))
+	mux.Handle("POST /ui/projects/{pid}/members/{uid}/role", act(h.setRole))
+	mux.Handle("POST /ui/projects/{pid}/members/{uid}/remove", act(h.removeMember))
+	mux.Handle("POST /ui/projects/{pid}/invitations", act(h.invite))
+	mux.Handle("POST /ui/projects/{pid}/invitations/{iid}/cancel", act(h.cancelInvite))
+	mux.Handle("POST /ui/projects/{pid}/leave", act(h.leave))
+	mux.Handle("GET /ui/projects/{pid}/keys", secure(h.auth(h.page(h.keys))))
+	mux.Handle("POST /ui/projects/{pid}/keys", act(h.createKey))
+	mux.Handle("GET /ui/projects/{pid}/keys/{kid}/revoke", secure(h.auth(h.page(h.revokePage))))
+	mux.Handle("POST /ui/projects/{pid}/keys/{kid}/revoke", act(h.revokeKey))
+	// An invitation's link: no session needed; accepting signs the person in.
+	mux.Handle("GET /ui/invite", secure(http.HandlerFunc(h.invitePage)))
+	mux.Handle("POST /ui/invite", post(h.acceptInvite))
 }
 
 // secure sets headers that keep the pages from being framed, sniffed, or
@@ -407,6 +421,8 @@ func (h *Handler) project(r *http.Request) (view, error) {
 		"Events": events, "Filter": filter, "FilterError": filterErr, "NextURL": nextURL,
 		"Statuses": statuses, "Exports": exports,
 		"RoleLabel": acc.label(), "CanExport": acc.can(access.RequestExport), "ExportForm": exportForm{Format: "csv"},
+		"CanManageMembers": acc.can(access.ManageMembers), "CanManageKeys": acc.can(access.ManageAPIKeys),
+		"CanLeave": principalFrom(ctx).user != nil && acc.role != "",
 	}}, nil
 }
 

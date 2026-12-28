@@ -1,0 +1,16 @@
+{{define "content"}}
+<div class="panel login">
+{{with .Invite}}
+  <h1>Join {{.ProjectName}}</h1>
+  <p class="sub">You were invited to this Synapse project as <strong>{{.Role}}</strong>, as {{.Email}}.</p>
+  <form method="post" action="/ui/invite">
+    <input type="hidden" name="token" value="{{$.Token}}">
+    <button class="primary" type="submit">Join and sign in</button>
+  </form>
+{{else}}
+  <h1>Invitation</h1>
+  <p class="error">{{.Error}}</p>
+  <p class="sub"><a href="/ui/login">Sign in</a></p>
+{{end}}
+</div>
+{{end}}

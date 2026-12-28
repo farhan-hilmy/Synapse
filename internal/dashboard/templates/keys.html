@@ -1,0 +1,41 @@
+{{define "content"}}
+<div class="crumbs"><a href="/ui/projects">Projects</a> / <a href="/ui/projects/{{.Project.ID}}">{{.Project.Name}}</a> /</div>
+<h1>API keys</h1>
+<p class="sub">Systems send events and call the API with these keys.</p>
+{{with .Error}}<p class="panel notice error">{{.}}</p>{{end}}
+
+{{with .NewToken}}
+<div class="panel notice">
+  <p><strong>Key “{{$.NewKey.Name}}” created.</strong> Copy its token now: it is shown only this once.</p>
+  <label class="vh" for="new-token">Token</label>
+  <input id="new-token" class="mono token" readonly value="{{.}}">
+</div>
+{{end}}
+
+<form class="filters" method="post" action="/ui/projects/{{.Project.ID}}/keys">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <label class="vh" for="k-name">Name</label>
+  <input id="k-name" name="name" placeholder="Name, e.g. billing service" value="{{.Name}}" required>
+  <button class="primary" type="submit">Create key</button>
+</form>
+
+<div class="panel">
+{{if .Keys}}
+<table>
+  <thead><tr><th>Name</th><th>Prefix</th><th class="hide-sm">Created</th><th class="hide-sm">Created by</th><th class="hide-sm">Last used</th><th></th></tr></thead>
+  <tbody>
+  {{range .Keys}}
+  <tr>
+    <td>{{.Name}}</td>
+    <td class="mono">{{.Prefix}}…</td>
+    <td class="hide-sm">{{when .CreatedAt}}</td>
+    <td class="hide-sm">{{.Creator}}</td>
+    <td class="hide-sm">{{with .LastUsedAt}}{{when .}}{{else}}never{{end}}</td>
+    <td class="num">{{if .RevokedAt}}<span class="badge s-failed">revoked</span>{{else}}<a href="/ui/projects/{{$.Project.ID}}/keys/{{.ID}}/revoke">Revoke…</a>{{end}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}<p class="empty">No keys yet.</p>{{end}}
+</div>
+{{end}}

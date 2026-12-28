@@ -44,9 +44,10 @@ type Sender interface {
 	Send(ctx context.Context, idempotencyKey, tenant string, m email.Message) (email.Result, error)
 }
 
-// Users finds the account an address belongs to.
+// Users finds the account an address belongs to, or creates one (invitations).
 type Users interface {
 	UserByEmail(ctx context.Context, email string) (user.User, error)
+	EnsureUser(ctx context.Context, email string) (user.User, error)
 }
 
 // Options configure the service; zero values take the defaults.
