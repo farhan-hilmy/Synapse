@@ -2,8 +2,7 @@
 
 A **user** is a person, identified by their email. A user can belong to several projects, with one **role** in each. Users are managed by an admin, with the admin token.
 
-!!! note "Logging in comes next"
-    Users and roles exist now, but users can't log in yet. Email magic-link login and a dashboard for each user are the next steps. Until then the admin token and project API keys work as before, and `platform_admin` has no effect.
+Users sign in to the dashboard with a link sent by email ([below](#signing-in)). There they see the projects they are members of. Acting on their role in the dashboard (retrying, exporting, managing members) comes next; for now the dashboard is read-only for everyone.
 
 ## Roles
 
@@ -13,7 +12,7 @@ A **user** is a person, identified by their email. A user can belong to several 
 | **editor** | Everything a viewer may, plus retry failed deliveries and request exports |
 | **owner** | Everything an editor may, plus manage members and API keys, and read the audit log |
 
-Project settings (name, retention, email settings) stay with admins. A **platform admin** is a user who will have admin powers over every project once they log in.
+Project settings (name, retention, email settings) stay with admins. A **platform admin** is a user who sees every project in the dashboard, like the admin token.
 
 Every project keeps **at least one owner**. Demoting or removing the last owner answers `409`: make someone else an owner first.
 
@@ -63,3 +62,24 @@ curl -H "$ADMIN" -X PATCH localhost:8080/v1/admin/users/<user id> -d '{"disabled
 A disabled user keeps their memberships, so turning them back on (`{"disabled": false}`) restores their access, but they can't log in or be made a new project's first owner. They still count as an owner, so disabling someone never leaves a project without one. The same `PATCH` changes `name` and `platform_admin`.
 
 Project API keys are separate from users: they belong to the project, not to a person, and keep working whatever happens to the users.
+
+## Signing in
+
+There are no passwords. On the dashboard's sign-in page (`/ui/login`), a user enters their email address and gets a one-time link:
+
+1. If the address belongs to an active user, Synapse emails a link. The page always answers "if that address has an account, a sign-in link is on its way", so it can't be used to find out who has an account.
+2. The link works **once**, within **15 minutes**. Opening it shows a **Sign in** button; the sign-in happens when it's pressed, so mail scanners that open links don't use it up.
+3. The session lasts **12 hours** after it was last used, and **7 days** at most. **Log out** ends it.
+
+The admin token still signs in too (under "Sign in with the admin token"), and sees every project.
+
+**Limits:** at most 5 links per address and 20 requests per IP address per hour. Requests beyond that get the same answer, and no email.
+
+**Security:**
+
+- Only SHA-256 hashes of links and sessions are stored.
+- The session cookie is `HttpOnly` and `SameSite=Strict`, and `Secure` when `SYNAPSE_PUBLIC_URL` is `https://`.
+- Forms posted from another site are refused, and signed-in forms carry a per-session token.
+- Disabling a user ends all their sessions and voids their unused links at once. Turning them back on doesn't revive old sessions.
+
+**Setting it up:** the sign-in email goes out through the [platform email account](email.md#the-platform-account). Set `SYNAPSE_PUBLIC_URL` and `SYNAPSE_LOGIN_EMAIL_FROM` ([Configuration](configuration.md#dashboard-sign-in)). Without them, the sign-in page says so and only the admin token works.

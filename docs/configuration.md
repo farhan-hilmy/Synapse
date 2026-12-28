@@ -47,3 +47,13 @@ The platform email account: one email account that Synapse owns, for projects an
 | `SYNAPSE_PLATFORM_EMAIL_API_KEY` | — | The account's API key (`re_…`). Create it with sending access only. |
 
 Set both or neither. Without them there's no platform account, and every `email_out` connection needs its own API key.
+
+## Dashboard sign-in
+
+Users sign in to the dashboard with a link sent by email ([Users and roles](users.md#signing-in)). The email goes out through the platform email account above. Without these settings, only the admin token can sign in.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `SYNAPSE_PUBLIC_URL` | — | Where people reach Synapse, such as `https://synapse.example.com`. Sign-in links point there. When it starts with `https://`, cookies are marked `Secure`. |
+| `SYNAPSE_LOGIN_EMAIL_FROM` | — | The sender of sign-in emails, such as `Synapse <login@example.com>`. Its domain must be verified in the platform account. Setting it turns email sign-in on; it needs `SYNAPSE_PUBLIC_URL` and the platform account. |
+| `SYNAPSE_TRUST_PROXY_HEADERS` | `false` | Synapse runs behind a reverse proxy: take the client's address from the last `X-Forwarded-For` entry. Sign-in requests are limited per address, so behind a proxy without this, everyone shares one limit. Turn it on only if the proxy sets that header; otherwise clients could pick their own address. |

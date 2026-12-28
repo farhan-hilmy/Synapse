@@ -41,15 +41,38 @@ func (s *Store) GetUser(ctx context.Context, id uuid.UUID) (User, error) {
 	return u, err
 }
 
-// UpdateUser saves the name, platform_admin and disabled_at.
-func (s *Store) UpdateUser(ctx context.Context, u User) (User, error) {
-	rows, _ := s.pool.Query(ctx,
-		`UPDATE core.users SET name = $2, platform_admin = $3, disabled_at = $4 WHERE id = $1 RETURNING `+userColumns,
-		u.ID, u.Name, u.PlatformAdmin, u.DisabledAt)
-	out, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[User])
+// UserByEmail finds the user with this (normalized) email.
+func (s *Store) UserByEmail(ctx context.Context, email string) (User, error) {
+	rows, _ := s.pool.Query(ctx, `SELECT `+userColumns+` FROM core.users WHERE email = $1`, email)
+	u, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[User])
 	if errors.Is(err, pgx.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
+	return u, err
+}
+
+// UpdateUser saves the name, platform_admin and disabled_at. Disabling a user
+// also ends their sessions and voids their unused sign-in links, in the same
+// transaction, so turning them back on doesn't revive an old session. (These
+// tables belong to package login; this is the one place another module
+// writes them.)
+func (s *Store) UpdateUser(ctx context.Context, u User) (out User, err error) {
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		rows, _ := tx.Query(ctx,
+			`UPDATE core.users SET name = $2, platform_admin = $3, disabled_at = $4 WHERE id = $1 RETURNING `+userColumns,
+			u.ID, u.Name, u.PlatformAdmin, u.DisabledAt)
+		out, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[User])
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil || out.DisabledAt == nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+			WITH s AS (DELETE FROM core.sessions WHERE user_id = $1)
+			DELETE FROM core.login_links WHERE user_id = $1 AND used_at IS NULL`, u.ID)
+		return err
+	})
 	return out, err
 }
 

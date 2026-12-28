@@ -12,6 +12,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"synapse"
+	"synapse/internal/platform/config"
 	"synapse/internal/platform/outbound"
 	"synapse/internal/platform/secrets"
 	"synapse/internal/server"
@@ -29,7 +30,8 @@ func testApp(t *testing.T) *app {
 		t.Fatal(err)
 	}
 	// Registering routes touches no database or storage, so nil is fine here.
-	a, err := newApp(nil, nil, sealer, outbound.NewClient(false), slog.New(slog.NewTextHandler(io.Discard, nil)), strings.Repeat("a", 32), false)
+	a, err := newApp(nil, nil, sealer, outbound.NewClient(false), slog.New(slog.NewTextHandler(io.Discard, nil)),
+		config.Config{AdminToken: strings.Repeat("a", 32)})
 	if err != nil {
 		t.Fatal(err)
 	}

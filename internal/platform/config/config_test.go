@@ -160,3 +160,41 @@ func TestLoadDotEnv(t *testing.T) {
 		t.Errorf("missing file should be ignored, got %v", err)
 	}
 }
+
+func TestLoadLoginEmail(t *testing.T) {
+	cfg, err := Load(env(validEnv()))
+	if err != nil || cfg.LoginEmail() || cfg.PublicURL != "" || cfg.TrustProxyHeaders {
+		t.Fatalf("off by default: %+v %v", cfg, err)
+	}
+
+	on := validEnv()
+	on["SYNAPSE_PLATFORM_EMAIL_PROVIDER"] = "resend"
+	on["SYNAPSE_PLATFORM_EMAIL_API_KEY"] = "re_0123456789abcdef"
+	on["SYNAPSE_PUBLIC_URL"] = "https://synapse.example.com/"
+	on["SYNAPSE_LOGIN_EMAIL_FROM"] = "Synapse <login@example.com>"
+	on["SYNAPSE_TRUST_PROXY_HEADERS"] = "true"
+	cfg, err = Load(env(on))
+	if err != nil || !cfg.LoginEmail() || cfg.PublicURL != "https://synapse.example.com" || !cfg.TrustProxyHeaders {
+		t.Fatalf("on: %+v %v", cfg, err)
+	}
+
+	for name, change := range map[string]map[string]string{
+		"no public URL":       {"SYNAPSE_PUBLIC_URL": ""},
+		"no platform account": {"SYNAPSE_PLATFORM_EMAIL_PROVIDER": "", "SYNAPSE_PLATFORM_EMAIL_API_KEY": ""},
+		"bad sender":          {"SYNAPSE_LOGIN_EMAIL_FROM": "not an address"},
+		"relative URL":        {"SYNAPSE_PUBLIC_URL": "synapse.example.com"},
+		"URL with a query":    {"SYNAPSE_PUBLIC_URL": "https://synapse.example.com/?a=1"},
+		"other scheme":        {"SYNAPSE_PUBLIC_URL": "ftp://synapse.example.com"},
+	} {
+		e := map[string]string{}
+		for k, v := range on {
+			e[k] = v
+		}
+		for k, v := range change {
+			e[k] = v
+		}
+		if _, err := Load(env(e)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

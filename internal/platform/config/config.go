@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/mail"
 	"net/url"
 	"strconv"
 	"strings"
@@ -23,7 +24,20 @@ type Config struct {
 	BlockPrivateURLs bool // refuse outgoing requests to private addresses (SSRF guard)
 
 	PlatformEmail PlatformEmail // Synapse's shared email account; may be off
+
+	// PublicURL is where people reach Synapse, e.g. https://synapse.example.com
+	// (no trailing slash); sign-in links point there. May be empty.
+	PublicURL string
+	// LoginEmailFrom is the sender of sign-in emails. Set only together with
+	// PublicURL and the platform email account; empty means email sign-in is off.
+	LoginEmailFrom string
+	// TrustProxyHeaders: Synapse runs behind a reverse proxy, so the client's
+	// address is the last one in X-Forwarded-For (for sign-in rate limits).
+	TrustProxyHeaders bool
 }
+
+// LoginEmail reports whether users can sign in with an emailed link.
+func (c Config) LoginEmail() bool { return c.LoginEmailFrom != "" }
 
 // PlatformEmail is the email account Synapse owns, used by email_out
 // connections without a key of their own, in projects allowed to use it.
@@ -87,7 +101,11 @@ func Load(getenv func(string) string) (Config, error) {
 		DeliveryWorkers:  r.intRange("SYNAPSE_DELIVERY_WORKERS", 4, 0, 256),
 		BlockPrivateURLs: r.boolean("SYNAPSE_BLOCK_PRIVATE_URLS", false),
 		PlatformEmail:    r.platformEmail(),
+
+		PublicURL:         r.publicURL("SYNAPSE_PUBLIC_URL"),
+		TrustProxyHeaders: r.boolean("SYNAPSE_TRUST_PROXY_HEADERS", false),
 	}
+	cfg.LoginEmailFrom = r.loginEmailFrom(cfg)
 	if len(r.errs) > 0 {
 		return Config{}, fmt.Errorf("invalid configuration:\n%w", errors.Join(r.errs...))
 	}
@@ -193,6 +211,39 @@ func (r *reader) platformEmail() PlatformEmail {
 		return PlatformEmail{}
 	}
 	return p
+}
+
+// publicURL reads an absolute http(s) base URL and drops a trailing slash.
+func (r *reader) publicURL(key string) string {
+	v := r.get(key, "")
+	if v == "" {
+		return ""
+	}
+	u, err := url.Parse(v)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		r.fail("%s must be an absolute http or https URL without a query, such as https://synapse.example.com, got %q", key, v)
+		return ""
+	}
+	return strings.TrimRight(v, "/")
+}
+
+// loginEmailFrom reads SYNAPSE_LOGIN_EMAIL_FROM, which needs the public URL
+// (for the link) and the platform email account (to send it).
+func (r *reader) loginEmailFrom(cfg Config) string {
+	const key = "SYNAPSE_LOGIN_EMAIL_FROM"
+	v := r.get(key, "")
+	if v == "" {
+		return ""
+	}
+	if a, err := mail.ParseAddress(v); err != nil || strings.ContainsAny(v, "\r\n") || !strings.Contains(a.Address, "@") {
+		r.fail("%s must be an email address such as \"Synapse <login@example.com>\", got %q", key, v)
+		return ""
+	}
+	if cfg.PublicURL == "" || !cfg.PlatformEmail.Enabled() {
+		r.fail("%s needs SYNAPSE_PUBLIC_URL and the platform email account (SYNAPSE_PLATFORM_EMAIL_PROVIDER and _API_KEY)", key)
+		return ""
+	}
+	return v
 }
 
 func (r *reader) hostPort(key string) string {

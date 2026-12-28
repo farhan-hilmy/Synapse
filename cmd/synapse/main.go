@@ -138,10 +138,14 @@ func serve(ctx context.Context, logger *slog.Logger) error {
 		return err
 	}
 	client := outbound.NewClient(cfg.BlockPrivateURLs)
-	a, err := newApp(pool, store, sealer, client, logger, cfg.AdminToken, cfg.PlatformEmail.Enabled())
+	a, err := newApp(pool, store, sealer, client, logger, cfg)
 	if err != nil {
 		return err
 	}
+	if a.login != nil {
+		defer a.login.Wait() // let sign-in emails being sent finish
+	}
+	logger.Info("dashboard sign-in", "email_link", cfg.LoginEmail(), "public_url", cfg.PublicURL)
 
 	// Background work stops when ctx is cancelled; in-flight attempts and polls finish first.
 	var workers sync.WaitGroup
