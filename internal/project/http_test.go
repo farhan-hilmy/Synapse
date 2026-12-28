@@ -28,7 +28,7 @@ func newFakeStore() *fakeStore {
 	return &fakeStore{projects: map[uuid.UUID]Project{}, keys: map[uuid.UUID]APIKey{}, hashes: map[string]uuid.UUID{}}
 }
 
-func (f *fakeStore) CreateProject(_ context.Context, p Project) (Project, error) {
+func (f *fakeStore) CreateProject(_ context.Context, p Project, _ *uuid.UUID) (Project, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, q := range f.projects {

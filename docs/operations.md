@@ -49,5 +49,6 @@ A `pending` event is never deleted, however old it is. If an export's file can't
 - Use a long random `SYNAPSE_ADMIN_TOKEN`, and keep `SYNAPSE_MASTER_KEY` secret and stable.
 - Keep the admin API (`/v1/admin/*`) and the dashboard (`/ui`) private. If webhooks come from the internet, expose only `POST /v1/hooks/{id}`.
 - API keys are stored only as hashes and shown once. Revoke a key with `DELETE /v1/admin/projects/{id}/api-keys/{key_id}`.
+- When someone leaves, disable their user (`PATCH /v1/admin/users/{id}` with `{"disabled": true}`, see [Users and roles](users.md)) and revoke any API keys they knew.
 - Turn on `SYNAPSE_BLOCK_PRIVATE_URLS` unless a source or destination must be on a private address.
 - Destinations should verify `Synapse-Signature` ([how](delivery.md#verifying-a-delivery)).

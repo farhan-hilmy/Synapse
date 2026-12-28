@@ -28,6 +28,7 @@ import (
 	"synapse/internal/project"
 	"synapse/internal/routing"
 	"synapse/internal/server"
+	"synapse/internal/user"
 )
 
 const adminToken = "integration-admin-token-0123456789abcdef"
@@ -58,6 +59,7 @@ func newAPIWith(t *testing.T, o apiOptions) *api {
 	poll := poller.New(poller.NewRepo(pool), ing, sealer, outbound.NewClient(false), quiet, poller.Options{})
 	h := server.New(quiet, nil,
 		projects,
+		user.NewHandler(user.NewStore(pool), projects.RequireAdmin),
 		connection.NewHandler(conns, sealer, projects.RequireKey).WithPlatformEmail(project.NewStore(pool), o.platformEmail),
 		routing.NewHandler(routing.NewStore(pool), conns, projects.RequireKey),
 		ingest.NewHandler(ing, conns, sealer, projects.RequireKey),

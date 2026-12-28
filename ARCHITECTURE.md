@@ -53,6 +53,8 @@ Events sent directly through `POST /v1/events` have no source connection. They b
 cmd/synapse/main.go                 serve | migrate | mcp
 internal/
   project/      projects, API keys, auth middleware (project from key)
+  user/         users and project memberships (owner, editor, viewer)
+  access/       the permission table: what each role may do (one place, asked by every module)
   connection/   CRUD, per-kind config validation, sealed secrets
   ingest/       POST /v1/events, POST /v1/hooks/{id}; event + deliveries in one transaction
   poller/       poll_http scheduler: list → ready filter → detail → ingest
@@ -104,6 +106,23 @@ CREATE TABLE core.api_keys (
   last_used_at timestamptz,
   revoked_at   timestamptz
 );
+
+CREATE TABLE core.users (                    -- people who log in to the dashboard
+  id             uuid PRIMARY KEY,
+  email          text NOT NULL UNIQUE,        -- lowercase; how they log in, can't change
+  name           text NOT NULL DEFAULT '',
+  platform_admin boolean NOT NULL DEFAULT false,
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  disabled_at    timestamptz                  -- disabled users keep their memberships but can't log in
+);
+
+CREATE TABLE core.memberships (
+  project_id uuid NOT NULL REFERENCES core.projects(id) ON DELETE CASCADE,
+  user_id    uuid NOT NULL REFERENCES core.users(id) ON DELETE CASCADE,
+  role       text NOT NULL CHECK (role IN ('owner','editor','viewer')),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (project_id, user_id)
+);  -- a project keeps at least one owner: changes lock the project row and refuse to remove the last
 
 CREATE TABLE core.connections (
   id                uuid PRIMARY KEY,
@@ -442,13 +461,22 @@ This section is the overview.
 ### 8.1 Admin
 | Method | Path | Body → Response |
 |---|---|---|
-| POST | `/v1/admin/projects` | `{slug, name}` → `201` project. `409` if the slug is taken. |
+| POST | `/v1/admin/projects` | `{slug, name, owner_user_id?}` → `201` project. `409` if the slug is taken. `owner_user_id` makes that user the first owner; an unknown or disabled user is a `422` and creates nothing. |
 | GET | `/v1/admin/projects` | → paginated list, newest first |
 | GET | `/v1/admin/projects/{id}` | → project (includes `retention_days`) |
 | PATCH | `/v1/admin/projects/{id}` | `{name?, retention_days?, platform_email?, allowed_senders?}` → project. `retention_days` must be between 1 and 365 (`422` otherwise). `allowed_senders` replaces the list (at most 100 addresses or domains; `null` clears it). The slug can't change. |
 | POST | `/v1/admin/projects/{id}/api-keys` | `{name}` → `201 {id, project_id, name, prefix, created_at, last_used_at, revoked_at, token}`. The **token is shown only once**. |
 | GET | `/v1/admin/projects/{id}/api-keys` | → `{items: [...]}`, the project's keys without tokens |
 | DELETE | `/v1/admin/projects/{id}/api-keys/{key_id}` | → `204` (revokes the key; repeating it is harmless) |
+| POST | `/v1/admin/users` | `{email, name?, platform_admin?}` → `201` user with `projects: []`. The email is lowercased; `409` if taken. |
+| GET | `/v1/admin/users` | `?email=` → paginated list, newest first |
+| GET | `/v1/admin/users/{id}` | → user with `projects: [{project_id, slug, name, role}]` |
+| PATCH | `/v1/admin/users/{id}` | `{name?, platform_admin?, disabled?}` → user. The email can't change. |
+| GET | `/v1/admin/projects/{id}/members` | → `{items: [{user_id, email, name, role, disabled, created_at}]}`, owners first |
+| PUT | `/v1/admin/projects/{id}/members/{user_id}` | `{role}` → `201` member when added, `200` when changed. `409` when it would demote the last owner. |
+| DELETE | `/v1/admin/projects/{id}/members/{user_id}` | → `204`. `409` for the last owner, `404` if not a member. |
+
+Roles (`internal/access`): **viewer** views the project; **editor** also retries deliveries and requests exports; **owner** also manages members and API keys and reads the audit log. Project settings (name, retention, email) stay admin-only. Users log in from v0.3 (magic link); until then the admin API is the only way in, and `platform_admin` has no effect yet.
 
 A project key can check itself with **`GET /v1/project`**, which returns the key's project or `401`.
 
@@ -607,6 +635,7 @@ How it works:
 - **Connection secrets**: AES-256-GCM, with the key from `SYNAPSE_MASTER_KEY` (32 bytes, base64). Secrets never appear in API responses, logs or exports.
 - **Webhooks**: HMAC signatures are compared in constant time.
 - **Project isolation**: every repository function takes `projectID` from the auth context. No query runs without it.
+- **Users and roles**: managed only with the admin token. A project key can't reach `/v1/admin/*`. What a role may do is decided in one table (`internal/access`), so the dashboard and the API can't disagree.
 - **Known MVP risk (SSRF)**: `poll_http` and `http_out` URLs may point to private addresses, because Entropy listens on `127.0.0.1`. `SYNAPSE_BLOCK_PRIVATE_URLS=true` turns that off where it matters.
 
 ## 11. Configuration (environment)
@@ -655,6 +684,6 @@ Entropy exposes `GET /api/runs` (the latest runs, newest first) and `GET /api/ru
 
 ## 13. Out of scope for the MVP
 
-Payload transformation or a mapping DSL; OR and regex filters; RabbitMQ or Kafka backends; Teams or chat notifications as built-in destinations (email is `email_out`, §7.5); email templates stored in Synapse; scheduled or recurring exports; RBAC and users (there is only an admin token plus project keys); editing configuration from the dashboard; multiple regions; OpenTelemetry export; rate limiting per project.
+Payload transformation or a mapping DSL; OR and regex filters; RabbitMQ or Kafka backends; Teams or chat notifications as built-in destinations (email is `email_out`, §7.5); email templates stored in Synapse; scheduled or recurring exports; editing configuration from the dashboard; multiple regions; OpenTelemetry export; rate limiting per project.
 
 Each of these fits the design without a schema rewrite: a new connection `kind`, a new column, or a new worker.

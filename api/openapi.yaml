@@ -30,7 +30,7 @@ security:
   - projectKey: []
 tags:
   - name: Admin
-    description: Projects and API keys (admin token).
+    description: Projects, API keys, users and project members (admin token).
   - name: Connections
     description: Endpoints of outside applications.
   - name: Routes
@@ -78,6 +78,12 @@ paths:
               properties:
                 slug: { type: string, pattern: "^[a-z0-9][a-z0-9-]{1,62}$", examples: [entropy] }
                 name: { type: string, minLength: 1, maxLength: 200, examples: [Entropy] }
+                owner_user_id:
+                  type: string
+                  format: uuid
+                  description: >-
+                    A user to make the project's first owner. Must exist and not be disabled; otherwise nothing is
+                    created (422 on `owner_user_id`).
       responses:
         "201": { description: "Created.", content: { application/json: { schema: { $ref: "#/components/schemas/Project" } } } }
         "409": { $ref: "#/components/responses/Conflict" }
@@ -195,6 +201,144 @@ paths:
       security: [{ adminToken: [] }]
       responses:
         "204": { description: "Revoked." }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/admin/users:
+    post:
+      tags: [Admin]
+      operationId: createUser
+      summary: Create a user
+      description: >-
+        A user is a person who will log in to the dashboard. The email is stored in lowercase and must be unique.
+      security: [{ adminToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              additionalProperties: false
+              properties:
+                email: { type: string, format: email, examples: [ana@example.com], description: "A bare address, not `Name <address>`." }
+                name: { type: string, maxLength: 200, examples: [Ana Lima] }
+                platform_admin: { type: boolean, default: false }
+      responses:
+        "201": { description: "Created.", content: { application/json: { schema: { $ref: "#/components/schemas/UserDetail" } } } }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    get:
+      tags: [Admin]
+      operationId: listUsers
+      summary: List users, newest first
+      security: [{ adminToken: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/limit" }
+        - { $ref: "#/components/parameters/cursor" }
+        - { name: email, in: query, description: "Only the user with this email (any case).", schema: { type: string, format: email } }
+      responses:
+        "200":
+          description: A page of users.
+          content: { application/json: { schema: { $ref: "#/components/schemas/UserPage" } } }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/admin/users/{id}:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    get:
+      tags: [Admin]
+      operationId: getUser
+      summary: Get a user and the projects they belong to
+      security: [{ adminToken: [] }]
+      responses:
+        "200": { description: "The user.", content: { application/json: { schema: { $ref: "#/components/schemas/UserDetail" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    patch:
+      tags: [Admin]
+      operationId: updateUser
+      summary: Rename, make platform admin, or disable a user
+      description: >-
+        The email can't change. A disabled user keeps their memberships but can't log in, and can't be made a new
+        project's first owner. Disabling an already disabled user keeps the original `disabled_at`.
+      security: [{ adminToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                name: { type: [string, "null"], maxLength: 200, description: "`null` clears it." }
+                platform_admin: { type: boolean }
+                disabled: { type: boolean }
+      responses:
+        "200": { description: "The updated user.", content: { application/json: { schema: { $ref: "#/components/schemas/UserDetail" } } } }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/admin/projects/{id}/members:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    get:
+      tags: [Admin]
+      operationId: listMembers
+      summary: List a project's members, owners first
+      security: [{ adminToken: [] }]
+      responses:
+        "200":
+          description: The members.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Member" } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/admin/projects/{id}/members/{user_id}:
+    parameters:
+      - { $ref: "#/components/parameters/id" }
+      - { name: user_id, in: path, required: true, schema: { type: string, format: uuid } }
+    put:
+      tags: [Admin]
+      operationId: setMember
+      summary: Add a user to a project, or change their role
+      description: >-
+        A project must keep at least one owner: demoting the last owner is a 409.
+      security: [{ adminToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              additionalProperties: false
+              properties:
+                role: { $ref: "#/components/schemas/Role" }
+      responses:
+        "201": { description: "Added.", content: { application/json: { schema: { $ref: "#/components/schemas/Member" } } } }
+        "200": { description: "Role changed (or unchanged).", content: { application/json: { schema: { $ref: "#/components/schemas/Member" } } } }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    delete:
+      tags: [Admin]
+      operationId: removeMember
+      summary: Remove a user from a project
+      description: Removing the last owner is a 409; removing someone who isn't a member is a 404.
+      security: [{ adminToken: [] }]
+      responses:
+        "204": { description: "Removed." }
+        "409": { $ref: "#/components/responses/Conflict" }
         "404": { $ref: "#/components/responses/NotFound" }
         "401": { $ref: "#/components/responses/Unauthorized" }
 
@@ -785,6 +929,55 @@ components:
           required: [token]
           properties:
             token: { type: string, description: "Shown only in this response." }
+
+    Role:
+      type: string
+      enum: [owner, editor, viewer]
+      description: >-
+        What a member may do in the dashboard. viewer: view the project. editor: a viewer, plus retrying deliveries
+        and requesting exports. owner: an editor, plus managing members, API keys and reading the audit log.
+        Project settings (name, retention, email) stay admin-only.
+    User:
+      type: object
+      required: [id, email, name, platform_admin, created_at, disabled_at]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email, description: Lowercase. }
+        name: { type: string }
+        platform_admin: { type: boolean, description: "Admin powers over every project once logged in." }
+        created_at: { type: string, format: date-time }
+        disabled_at: { type: [string, "null"], format: date-time }
+    UserDetail:
+      allOf:
+        - $ref: "#/components/schemas/User"
+        - type: object
+          required: [projects]
+          properties:
+            projects: { type: array, items: { $ref: "#/components/schemas/ProjectRole" } }
+    UserPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/User" } }
+        next_cursor: { $ref: "#/components/schemas/NextCursor" }
+    ProjectRole:
+      type: object
+      required: [project_id, slug, name, role]
+      properties:
+        project_id: { type: string, format: uuid }
+        slug: { type: string }
+        name: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+    Member:
+      type: object
+      required: [user_id, email, name, role, disabled, created_at]
+      properties:
+        user_id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        name: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+        disabled: { type: boolean }
+        created_at: { type: string, format: date-time, description: "When the user joined the project." }
 
     ConnectionKind: { type: string, enum: [webhook_in, poll_http, http_out, email_out] }
     ConnectionCreate:

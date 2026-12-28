@@ -26,15 +26,40 @@ const touchEvery = time.Minute
 // projectColumns are in the order of Project's fields.
 const projectColumns = `id, slug, name, created_at, retention_days, platform_email, allowed_senders`
 
-func (s *Store) CreateProject(ctx context.Context, p Project) (Project, error) {
-	rows, _ := s.pool.Query(ctx,
-		`INSERT INTO core.projects (id, slug, name) VALUES ($1, $2, $3) RETURNING `+projectColumns,
-		p.ID, p.Slug, p.Name)
-	out, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[Project])
+// CreateProject creates the project and, with owner set, makes that user its
+// first owner in the same transaction. A missing or disabled owner fails
+// with ErrOwnerNotFound and creates nothing.
+func (s *Store) CreateProject(ctx context.Context, p Project, owner *uuid.UUID) (Project, error) {
+	var out Project
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		rows, _ := tx.Query(ctx,
+			`INSERT INTO core.projects (id, slug, name) VALUES ($1, $2, $3) RETURNING `+projectColumns,
+			p.ID, p.Slug, p.Name)
+		var err error
+		if out, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[Project]); err != nil {
+			return err
+		}
+		if owner == nil {
+			return nil
+		}
+		tag, err := tx.Exec(ctx,
+			`INSERT INTO core.memberships (project_id, user_id, role)
+			 SELECT $1, id, 'owner' FROM core.users WHERE id = $2 AND disabled_at IS NULL`, p.ID, *owner)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrOwnerNotFound
+		}
+		return nil
+	})
 	if db.IsUniqueViolation(err) {
 		return Project{}, ErrSlugTaken
 	}
-	return out, err
+	if err != nil {
+		return Project{}, err
+	}
+	return out, nil
 }
 
 func (s *Store) GetProject(ctx context.Context, id uuid.UUID) (Project, error) {

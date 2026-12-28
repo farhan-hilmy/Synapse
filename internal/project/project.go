@@ -89,6 +89,8 @@ type APIKey struct {
 var (
 	ErrNotFound  = errors.New("not found")
 	ErrSlugTaken = errors.New("slug already in use")
+	// ErrOwnerNotFound: the first owner named for a new project isn't an active user.
+	ErrOwnerNotFound = errors.New("owner not found")
 )
 
 var slugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,62}$`)
