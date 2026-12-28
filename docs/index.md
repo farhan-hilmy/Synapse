@@ -16,7 +16,7 @@ Synapse is a central integration platform. An application connects to it once, a
 - **Receives events three ways**: an application sends a webhook, pushes events to the API, or Synapse polls the application's REST API (for applications that can't send webhooks).
 - **Routes them** by source, event type and simple filters, to HTTP destinations, or sends them as [email](email.md).
 - **Delivers reliably**: signed requests, retries with backoff, a `dead` state you can retry by hand, and at-least-once delivery with an event ID for deduplication.
-- **Shows what happened**: a timeline of every event and delivery attempt, connection health, a summary report, and a read-only dashboard.
+- **Shows what happened**: a timeline of every event and delivery attempt, connection health, a summary report, and a dashboard where each user sees their own projects.
 - **Builds reports**: CSV or JSON Lines exports, stored in S3-compatible object storage (RustFS or MinIO), with secure download links.
 - **Keeps itself tidy**: each project has a retention period for old data.
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -59,6 +60,26 @@ func (r *Repo) eachRow(ctx context.Context, projectID uuid.UUID, q Query, fn fun
 	_, err = pgx.ForEachRow(rows, []any{&rw.ID, &rw.Type, &rw.Status, &rw.SourceConnectionID, &rw.ReceivedAt, &rw.CompletedAt, &rw.Payload},
 		func() error { n++; return fn(rw) })
 	return n, err
+}
+
+// Request validates and queues an export. A bad request is a *FieldError,
+// including a query that selects more than maxRows events.
+func (r *Repo) Request(ctx context.Context, projectID uuid.UUID, format Format, q Query, fields []string, maxRows int) (Export, error) {
+	if fields == nil {
+		fields = []string{}
+	}
+	if err := validate(format, q, fields); err != nil {
+		return Export{}, err
+	}
+	n, err := r.count(ctx, projectID, q)
+	if err != nil {
+		return Export{}, err
+	}
+	if n > maxRows {
+		return Export{}, &FieldError{Field: "query",
+			Message: fmt.Sprintf("selects %d events; an export can hold at most %d, so narrow it with type, from or to", n, maxRows)}
+	}
+	return r.create(ctx, Export{ID: uuid.Must(uuid.NewV7()), ProjectID: projectID, Format: format, Query: q, Fields: fields})
 }
 
 func (r *Repo) create(ctx context.Context, e Export) (Export, error) {

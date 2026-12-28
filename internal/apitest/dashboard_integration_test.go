@@ -12,6 +12,7 @@ import (
 
 	"synapse/internal/connection"
 	"synapse/internal/dashboard"
+	"synapse/internal/delivery"
 	"synapse/internal/export"
 	"synapse/internal/monitor"
 	"synapse/internal/platform/dbtest"
@@ -34,7 +35,7 @@ func newDashboardWith(t *testing.T, storage export.Storage, o dashboard.Options)
 	pool := dbtest.Pool(t)
 	ui, err := dashboard.New(dashboard.Services{
 		Projects: project.NewStore(pool), Connections: connection.NewStore(pool), Monitor: monitor.NewStore(pool),
-		Exports: export.NewRepo(pool), Storage: storage, Users: user.NewStore(pool),
+		Exports: export.NewRepo(pool), Storage: storage, Users: user.NewStore(pool), Deliveries: delivery.NewRepo(pool),
 	}, o)
 	if err != nil {
 		t.Fatal(err)

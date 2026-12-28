@@ -27,6 +27,12 @@
       {{with .LastError}}<tr><th>Last error</th><td colspan="3" class="mono error">{{.}}</td></tr>{{end}}
     </tbody>
   </table>
+  {{if and $.CanRetry (eq .Status "dead") .Destination}}
+  <form class="mt" method="post" action="/ui/projects/{{$.Project.ID}}/events/{{$.Event.ID}}/deliveries/{{.ID}}/retry">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <button type="submit">Retry this delivery</button>
+  </form>
+  {{end}}
   {{if .AttemptHistory}}
   <table class="attempts">
     <thead><tr><th>#</th><th>Started</th><th class="num">ms</th><th>HTTP</th><th>Outcome</th><th>Error / response</th></tr></thead>

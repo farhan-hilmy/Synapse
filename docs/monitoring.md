@@ -47,10 +47,10 @@ Every kind also gets `last_success_at` and `last_error`. A poll's `last_warning`
 
 ## Dashboard
 
-A read-only dashboard is at `/ui`. Sign in with the admin token.
+A dashboard is at `/ui`. Sign in with an emailed link as a user, or with the admin token ([Users and roles](users.md#signing-in)).
 
-- **Projects:** every project, with its event counts for the last 24 hours.
-- **Project:** the summary, a health card per connection, events filterable by type and status, and the latest exports with download links.
-- **Event:** the timeline with every attempt, and the payload.
+- **Projects:** your projects (every project for admins), with their event counts for the last 24 hours.
+- **Project:** the summary, a health card per connection, events filterable by type and status, and the latest exports with download links. Editors and owners can request an export here.
+- **Event:** the timeline with every attempt, and the payload. Editors and owners can retry a dead delivery here.
 
-The pages run no JavaScript and escape all payload text. The session lasts 12 hours, and changing the admin token signs everyone out.
+What each role may do is in [Users and roles](users.md#in-the-dashboard). The pages run no JavaScript and escape all payload text.

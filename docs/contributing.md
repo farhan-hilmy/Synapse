@@ -16,7 +16,7 @@ internal/
   monitor/           event list and timeline, health, summary
   export/            export jobs and downloads
   retention/         the retention job
-  dashboard/         the read-only /ui
+  dashboard/         the /ui pages
   platform/          config, db, httpx, objstore, outbound, secrets
 migrations/          SQL migrations, embedded in the binary
 api/openapi.yaml     the API spec, embedded and served

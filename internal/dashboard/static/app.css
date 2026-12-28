@@ -54,6 +54,8 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .login details form { margin-top: 12px; }
 .account { display: flex; align-items: center; gap: 12px; }
 .who { color: var(--muted); }
+.role { text-transform: capitalize; }
+.notice { padding: 10px 14px; margin-bottom: 16px; border-left: 3px solid var(--accent); }
 .empty { padding: 16px; color: var(--muted); }
 .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .mt { margin-top: 12px; }

@@ -59,24 +59,11 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) error {
 	if err := httpx.DecodeJSON(w, r, &req, 16<<10); err != nil {
 		return err
 	}
-	if req.Fields == nil {
-		req.Fields = []string{}
-	}
-	if err := validate(req.Format, req.Query, req.Fields); err != nil {
-		fe := err.(*FieldError)
+	e, err := h.repo.Request(r.Context(), projectID(r), req.Format, req.Query, req.Fields, h.maxRows)
+	var fe *FieldError
+	if errors.As(err, &fe) {
 		return httpx.ValidationFailed(fe.Field, "%s", fe.Error())
 	}
-	pid := projectID(r)
-	n, err := h.repo.count(r.Context(), pid, req.Query)
-	if err != nil {
-		return err
-	}
-	if n > h.maxRows {
-		return httpx.ValidationFailed("query", "query: selects %d events; an export can hold at most %d, so narrow it with type, from or to", n, h.maxRows)
-	}
-	e, err := h.repo.create(r.Context(), Export{
-		ID: uuid.Must(uuid.NewV7()), ProjectID: pid, Format: req.Format, Query: req.Query, Fields: req.Fields,
-	})
 	if err != nil {
 		return err
 	}

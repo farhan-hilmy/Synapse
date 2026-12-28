@@ -2,7 +2,7 @@
 
 A **user** is a person, identified by their email. A user can belong to several projects, with one **role** in each. Users are managed by an admin, with the admin token.
 
-Users sign in to the dashboard with a link sent by email ([below](#signing-in)). There they see the projects they are members of. Acting on their role in the dashboard (retrying, exporting, managing members) comes next; for now the dashboard is read-only for everyone.
+Users sign in to the dashboard with a link sent by email ([below](#signing-in)). There they see the projects they are members of, and can do what their role allows ([In the dashboard](#in-the-dashboard)).
 
 ## Roles
 
@@ -83,3 +83,19 @@ The admin token still signs in too (under "Sign in with the admin token"), and s
 - Disabling a user ends all their sessions and voids their unused links at once. Turning them back on doesn't revive old sessions.
 
 **Setting it up:** the sign-in email goes out through the [platform email account](email.md#the-platform-account). Set `SYNAPSE_PUBLIC_URL` and `SYNAPSE_LOGIN_EMAIL_FROM` ([Configuration](configuration.md#dashboard-sign-in)). Without them, the sign-in page says so and only the admin token works.
+
+## In the dashboard
+
+| | viewer | editor | owner | admin |
+|---|:-:|:-:|:-:|:-:|
+| See the project: summary, connections and their health, events, timelines, exports | ✓ | ✓ | ✓ | ✓ |
+| Download exports | ✓ | ✓ | ✓ | ✓ |
+| Retry a dead delivery (on the event's page) | | ✓ | ✓ | ✓ |
+| Request an export (on the project's page) | | ✓ | ✓ | ✓ |
+
+**admin** is the admin token or a platform admin.
+
+- The project list shows only the projects a user belongs to, with their role. A project they don't belong to answers "not found", so its existence isn't revealed.
+- The header shows who is signed in and their role in the project being viewed.
+- Buttons a role may not use aren't shown, and the server refuses the action anyway, whatever the page shows.
+- Members and API keys pages for owners come next.
