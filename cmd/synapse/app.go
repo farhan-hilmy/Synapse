@@ -61,7 +61,7 @@ func newApp(pool *pgxpool.Pool, store *objstore.Store, sealer *secrets.Sealer, c
 	}
 	ui, err := dashboard.New(dashboard.Services{
 		Projects: a.projects, Connections: a.connections, Monitor: monitor.NewStore(pool),
-		Exports: a.exports, Storage: store, Users: users,
+		Exports: a.exports, Storage: store, Users: users, Deliveries: a.deliveries,
 	}, dashboard.Options{
 		AdminToken: cfg.AdminToken, Login: a.login,
 		SecureCookies: strings.HasPrefix(cfg.PublicURL, "https://"), TrustProxyHeaders: cfg.TrustProxyHeaders,

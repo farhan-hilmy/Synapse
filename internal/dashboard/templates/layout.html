@@ -9,10 +9,11 @@
 <body>
 <header>
   <a class="brand" href="/ui/projects">Synapse</a>
-  {{if .LoggedIn}}<div class="account"><span class="who">{{.Who}}</span>
+  {{if .LoggedIn}}<div class="account"><span class="who">{{.Who}}{{with .RoleLabel}} · <span class="role">{{.}}</span>{{end}}</span>
   <form method="post" action="/ui/logout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Log out</button></form></div>{{end}}
 </header>
 <main>
+{{with .Notice}}<p class="panel notice">{{.}}</p>{{end}}
 {{template "content" .}}
 </main>
 </body>

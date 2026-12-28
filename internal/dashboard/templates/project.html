@@ -70,7 +70,28 @@
 </div>
 {{if .NextURL}}<div class="pager"><a href="{{.NextURL}}">Older events →</a></div>{{end}}
 
-<h2>Exports</h2>
+<h2 id="exports">Exports</h2>
+{{if .CanExport}}
+<form class="filters" method="post" action="/ui/projects/{{.Project.ID}}/exports">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <label class="vh" for="x-format">Format</label>
+  <select id="x-format" name="format">
+    <option value="csv"{{if eq .ExportForm.Format "csv"}} selected{{end}}>CSV</option>
+    <option value="json"{{if eq .ExportForm.Format "json"}} selected{{end}}>JSON Lines</option>
+  </select>
+  <label class="vh" for="x-type">Event type</label>
+  <input id="x-type" name="type" placeholder="Event type (any)" value="{{.ExportForm.Type}}">
+  <label class="vh" for="x-status">Status</label>
+  <select id="x-status" name="status">
+    <option value="">Any status</option>
+    {{range .Statuses}}<option value="{{.}}"{{if eq . $.ExportForm.Status}} selected{{end}}>{{.}}</option>{{end}}
+  </select>
+  <label class="vh" for="x-fields">CSV fields</label>
+  <input id="x-fields" name="fields" placeholder="CSV fields, e.g. payload.id, payload.total" value="{{.ExportForm.Fields}}">
+  <button type="submit">Request export</button>
+</form>
+{{with .ExportError}}<p class="error">{{.}}</p>{{end}}
+{{end}}
 <div class="panel">
 {{if .Exports}}
 <table>
@@ -87,6 +108,6 @@
   {{end}}
   </tbody>
 </table>
-{{else}}<p class="empty">No exports. Request one with <span class="mono">POST /v1/exports</span>.</p>{{end}}
+{{else}}<p class="empty">No exports yet.</p>{{end}}
 </div>
 {{end}}

@@ -24,7 +24,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"synapse/internal/access"
 	"synapse/internal/connection"
+	"synapse/internal/delivery"
 	"synapse/internal/export"
 	"synapse/internal/login"
 	"synapse/internal/monitor"
@@ -46,24 +48,27 @@ type Services struct {
 	Monitor     *monitor.Store
 	Exports     *export.Repo
 	Storage     export.Storage
-	Users       *user.Store // memberships: which projects a user sees
+	Users       *user.Store    // memberships: which projects a user sees, with which role
+	Deliveries  *delivery.Repo // retrying dead deliveries
 }
 
-// Options configure sign-in.
+// Options configure sign-in and actions.
 type Options struct {
 	AdminToken        string
 	Login             *login.Service // email link sign-in; nil turns it off
 	SecureCookies     bool           // set Secure on cookies (Synapse is reached over HTTPS)
 	TrustProxyHeaders bool           // take the client's address from X-Forwarded-For
+	ExportMaxRows     int            // the same limit as the API's; 0 = export.DefaultMaxRows
 }
 
 // Handler serves /ui.
 type Handler struct {
-	svc        Services
-	sessions   sessions
-	trustProxy bool
-	pages      map[string]*template.Template
-	now        func() time.Time
+	svc           Services
+	sessions      sessions
+	trustProxy    bool
+	exportMaxRows int
+	pages         map[string]*template.Template
+	now           func() time.Time
 }
 
 func New(svc Services, o Options) (*Handler, error) {
@@ -77,7 +82,11 @@ func New(svc Services, o Options) (*Handler, error) {
 	}
 	s := newSessions(o.AdminToken)
 	s.login, s.secure = o.Login, o.SecureCookies
-	return &Handler{svc: svc, sessions: s, trustProxy: o.TrustProxyHeaders, pages: pages, now: time.Now}, nil
+	if o.ExportMaxRows <= 0 {
+		o.ExportMaxRows = export.DefaultMaxRows
+	}
+	return &Handler{svc: svc, sessions: s, trustProxy: o.TrustProxyHeaders, exportMaxRows: o.ExportMaxRows,
+		pages: pages, now: time.Now}, nil
 }
 
 func (h *Handler) Register(mux httpx.Router) {
@@ -101,6 +110,10 @@ func (h *Handler) Register(mux httpx.Router) {
 	mux.Handle("GET /ui/projects/{pid}", secure(h.auth(h.page(h.project))))
 	mux.Handle("GET /ui/projects/{pid}/events/{id}", secure(h.auth(h.page(h.event))))
 	mux.Handle("GET /ui/projects/{pid}/exports/{id}/download", secure(h.auth(http.HandlerFunc(h.download))))
+	// Actions: signed in, same site, the session's CSRF token, and a role that allows it.
+	act := func(fn http.HandlerFunc) http.Handler { return secure(cop.Handler(h.auth(h.csrf(fn)))) }
+	mux.Handle("POST /ui/projects/{pid}/events/{eid}/deliveries/{id}/retry", act(h.retry))
+	mux.Handle("POST /ui/projects/{pid}/exports", act(h.requestExport))
 }
 
 // secure sets headers that keep the pages from being framed, sniffed, or
@@ -151,6 +164,12 @@ func (h *Handler) page(fn func(r *http.Request) (view, error)) http.Handler {
 		}
 		p := principalFrom(r.Context())
 		v.data["LoggedIn"], v.data["CSRF"], v.data["Who"] = true, p.csrf, p.name()
+		if p.admin {
+			delete(v.data, "RoleLabel") // the header already says Admin
+		}
+		if msg, ok := notices[r.URL.Query().Get("notice")]; ok {
+			v.data["Notice"] = msg
+		}
 		h.render(w, r, v)
 	})
 }
@@ -311,56 +330,8 @@ func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 
 type projectRow struct {
 	project.Project
+	Role                              string // the user's role; "" for admins
 	Total, Delivered, Failed, NoRoute int
-}
-
-const maxProjectsListed = 200
-
-// visibleProjects is every project for admins, and a user's own projects otherwise.
-func (h *Handler) visibleProjects(r *http.Request) ([]project.Project, error) {
-	p := principalFrom(r.Context())
-	if p.seesEverything() {
-		ps, err := h.svc.Projects.ListProjects(r.Context(), maxProjectsListed, nil)
-		if len(ps) > maxProjectsListed {
-			ps = ps[:maxProjectsListed]
-		}
-		return ps, err
-	}
-	roles, err := h.svc.Users.UserProjects(r.Context(), p.user.UserID)
-	if err != nil {
-		return nil, err
-	}
-	ps := make([]project.Project, 0, len(roles))
-	for _, role := range roles {
-		pr, err := h.svc.Projects.GetProject(r.Context(), role.ProjectID)
-		if errors.Is(err, project.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		ps = append(ps, pr)
-	}
-	return ps, nil
-}
-
-// member reports whether the signed-in user may open the project. Projects a
-// user isn't a member of answer 404, so their existence isn't revealed.
-func (h *Handler) member(r *http.Request, projectID uuid.UUID) (bool, error) {
-	p := principalFrom(r.Context())
-	if p.seesEverything() {
-		return true, nil
-	}
-	roles, err := h.svc.Users.UserProjects(r.Context(), p.user.UserID)
-	if err != nil {
-		return false, err
-	}
-	for _, role := range roles {
-		if role.ProjectID == projectID {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 func (h *Handler) projects(r *http.Request) (view, error) {
@@ -375,28 +346,11 @@ func (h *Handler) projects(r *http.Request) (view, error) {
 		if err != nil {
 			return view{}, err
 		}
-		rows = append(rows, projectRow{Project: p, Total: s.Events.Total, Delivered: s.Events.ByStatus["delivered"],
-			Failed: s.Events.ByStatus["failed"], NoRoute: s.Events.ByStatus["no_route"]})
+		rows = append(rows, projectRow{Project: p.Project, Role: string(p.Role), Total: s.Events.Total,
+			Delivered: s.Events.ByStatus["delivered"], Failed: s.Events.ByStatus["failed"], NoRoute: s.Events.ByStatus["no_route"]})
 	}
-	return view{name: "projects", data: map[string]any{"Title": "Projects", "Projects": rows}}, nil
-}
-
-func (h *Handler) loadProject(r *http.Request) (project.Project, error) {
-	id, err := uuid.Parse(r.PathValue("pid"))
-	if err != nil {
-		return project.Project{}, errNotFound
-	}
-	if ok, err := h.member(r, id); err != nil || !ok {
-		if err == nil {
-			err = errNotFound
-		}
-		return project.Project{}, err
-	}
-	p, err := h.svc.Projects.GetProject(r.Context(), id)
-	if errors.Is(err, project.ErrNotFound) {
-		return project.Project{}, errNotFound
-	}
-	return p, err
+	return view{name: "projects", data: map[string]any{"Title": "Projects", "Projects": rows,
+		"ShowRoles": !principalFrom(r.Context()).seesEverything()}}, nil
 }
 
 type connectionCard struct {
@@ -413,7 +367,7 @@ const (
 var statuses = []string{"pending", "delivered", "failed", "no_route"}
 
 func (h *Handler) project(r *http.Request) (view, error) {
-	p, err := h.loadProject(r)
+	p, acc, err := h.loadProject(r)
 	if err != nil {
 		return view{}, err
 	}
@@ -452,6 +406,7 @@ func (h *Handler) project(r *http.Request) (view, error) {
 		"Title": p.Name, "Project": p, "Summary": summary, "Connections": cards,
 		"Events": events, "Filter": filter, "FilterError": filterErr, "NextURL": nextURL,
 		"Statuses": statuses, "Exports": exports,
+		"RoleLabel": acc.label(), "CanExport": acc.can(access.RequestExport), "ExportForm": exportForm{Format: "csv"},
 	}}, nil
 }
 
@@ -501,7 +456,7 @@ func (h *Handler) events(ctx context.Context, r *http.Request, projectID uuid.UU
 }
 
 func (h *Handler) event(r *http.Request) (view, error) {
-	p, err := h.loadProject(r)
+	p, acc, err := h.loadProject(r)
 	if err != nil {
 		return view{}, err
 	}
@@ -516,13 +471,14 @@ func (h *Handler) event(r *http.Request) (view, error) {
 	if err != nil {
 		return view{}, err
 	}
-	return view{name: "event", data: map[string]any{"Title": t.Type, "Project": p, "Event": t}}, nil
+	return view{name: "event", data: map[string]any{"Title": t.Type, "Project": p, "Event": t,
+		"RoleLabel": acc.label(), "CanRetry": acc.can(access.RetryDelivery)}}, nil
 }
 
 // download streams an export's file through Synapse, so the browser doesn't
 // need to reach the object storage.
 func (h *Handler) download(w http.ResponseWriter, r *http.Request) {
-	p, err := h.loadProject(r)
+	p, _, err := h.loadProject(r)
 	if err != nil {
 		h.renderError(w, r, err)
 		return

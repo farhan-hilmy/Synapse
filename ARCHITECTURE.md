@@ -17,7 +17,7 @@ The MVP has to prove one thing. **Entropy** (the chaos-testing tool) hands its r
 | D3 | **Fan out when the event is ingested**: matching routes create `deliveries` in the ingest transaction | An event's work is known and recorded the moment it is accepted | Route changes don't apply to events already ingested, which is acceptable. |
 | D4 | **At-least-once delivery** | Exactly-once over HTTP isn't achievable. Receivers deduplicate on the `Synapse-Event-Id` header. | — |
 | D5 | **Logical separation with Postgres schemas** `core`, `msg`, `ops`, `report` | Covers "separate logs, messages and reports" without running several databases | Retention or compliance rules may later need separate databases. |
-| D6 | **Dashboard is read-only, server-rendered** (`html/template` + `embed`, no JS build) | Enough to inspect activity. Changes go through the API. | Users need to manage configuration from the UI. |
+| D6 | **Dashboard is server-rendered** (`html/template` + `embed`, no JS build), with only role-checked actions (retry, export) | Enough to inspect activity and act on it. Configuration goes through the API. | Users need to manage configuration from the UI. |
 | D7 | **Standard library `net/http`** (Go 1.22+ routing patterns), `pgx/v5`, `minio-go/v7`, SQL migrations embedded in the binary | Few dependencies; the same style as Entropy | — |
 
 ## 3. Concepts
@@ -64,7 +64,7 @@ internal/
   delivery/     worker pool, http_out client, signing, backoff, lease reaper, manual retry
   monitor/      event timeline, connection health, summary report
   export/       export jobs, CSV/JSON writers, artifact upload, download
-  dashboard/    read-only HTML pages
+  dashboard/    HTML pages; per-user project access and role-checked actions
   email/        the email.send format, its validation, and providers (Resend)
   client/       Go client for the project API (used by mcpserver)
   mcpserver/    MCP tools over the project API; no database access, only HTTP
@@ -617,11 +617,13 @@ When it succeeds, `artifact` is `{id, size_bytes, sha256, content_type}`.
 
 ## 9. Dashboard
 
-The dashboard is at `/ui`. It is read-only and has three pages:
+The dashboard is at `/ui`. It has three pages:
 
-1. **Projects**: a list with 24-hour event counts.
-2. **Project overview**: the summary report, connection health cards, events with a type and status filter (50 per page), and the latest exports with download links.
-3. **Event detail**: the timeline from §8.4 and the payload.
+1. **Projects**: a list with 24-hour event counts, and the user's role in each.
+2. **Project overview**: the summary report, connection health cards, events with a type and status filter (50 per page), and the latest exports with download links. Editors and owners can request an export (`POST /ui/projects/{pid}/exports`).
+3. **Event detail**: the timeline from §8.4 and the payload. Editors and owners can retry a dead delivery (`POST /ui/projects/{pid}/events/{eid}/deliveries/{id}/retry`).
+
+The two actions call the same functions as the API (`delivery.Repo.Retry`, `export.Repo.Request`). Every action checks, on the server, the session, the CSRF token, membership (404 otherwise) and the role through `access.Can` (403 otherwise). After success, it redirects back with a fixed notice.
 
 How it works:
 - **Sign-in with the admin token:** the session is an HttpOnly, `SameSite=Strict` cookie that lasts 12 hours, signed with a key derived from the admin token. Nothing is stored on the server, and changing the token signs everyone out.
@@ -630,7 +632,7 @@ How it works:
   - The link (`GET /ui/login/link?token=…`) shows a button that POSTs the token, so mail scanners can't use it up. It works once, within 15 minutes.
   - Using it starts a server-side session (`core.sessions`) whose cookie is `u.<token>`. A session ends after 12 idle hours or 7 days, on logout, or when the user is disabled.
   - Only SHA-256 hashes of link and session tokens are stored.
-- **What a user sees:** only the projects they're a member of; any other project's pages answer 404. Platform admins and the admin token see everything. Role-based actions come with the per-user dashboard.
+- **What a user sees:** only the projects they're a member of; any other project's pages answer 404. Platform admins and the admin token see and may do everything. The header shows who is signed in and their role in the current project.
 - **CSRF:** every POST goes through Go's `http.CrossOriginProtection` (`Sec-Fetch-Site`, or `Origin` against `Host`). Forms of signed-in pages also carry a per-session token, an HMAC of the cookie.
 - **Rendering:** pages are server-rendered with `html/template`, which escapes all payload text, and embedded in the binary. There is no JavaScript.
 - **Security headers:** a strict Content-Security-Policy (only the dashboard's own stylesheet), `X-Frame-Options: DENY` and `no-store` caching.
