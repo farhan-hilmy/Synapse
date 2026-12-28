@@ -55,6 +55,7 @@ internal/
   project/      projects, API keys, auth middleware (project from key)
   user/         users and project memberships (owner, editor, viewer)
   access/       the permission table: what each role may do (one place, asked by every module)
+  login/        email link sign-in and user sessions for the dashboard
   connection/   CRUD, per-kind config validation, sealed secrets
   ingest/       POST /v1/events, POST /v1/hooks/{id}; event + deliveries in one transaction
   poller/       poll_http scheduler: list → ready filter → detail → ingest
@@ -476,7 +477,7 @@ This section is the overview.
 | PUT | `/v1/admin/projects/{id}/members/{user_id}` | `{role}` → `201` member when added, `200` when changed. `409` when it would demote the last owner. |
 | DELETE | `/v1/admin/projects/{id}/members/{user_id}` | → `204`. `409` for the last owner, `404` if not a member. |
 
-Roles (`internal/access`): **viewer** views the project; **editor** also retries deliveries and requests exports; **owner** also manages members and API keys and reads the audit log. Project settings (name, retention, email) stay admin-only. Users log in from v0.3 (magic link); until then the admin API is the only way in, and `platform_admin` has no effect yet.
+Roles (`internal/access`): **viewer** views the project; **editor** also retries deliveries and requests exports; **owner** also manages members and API keys and reads the audit log. Project settings (name, retention, email) stay admin-only. Users sign in to the dashboard with an emailed link (§9); `platform_admin` users see every project there.
 
 A project key can check itself with **`GET /v1/project`**, which returns the key's project or `401`.
 
@@ -623,7 +624,14 @@ The dashboard is at `/ui`. It is read-only and has three pages:
 3. **Event detail**: the timeline from §8.4 and the payload.
 
 How it works:
-- **Sign-in:** you sign in with the admin token. The session is an HttpOnly, `SameSite=Strict` cookie that lasts 12 hours, signed with a key derived from the admin token. Nothing is stored on the server, and changing the token signs everyone out.
+- **Sign-in with the admin token:** the session is an HttpOnly, `SameSite=Strict` cookie that lasts 12 hours, signed with a key derived from the admin token. Nothing is stored on the server, and changing the token signs everyone out.
+- **Sign-in as a user (`internal/login`):**
+  - `POST /ui/login/email` emails a one-time link through the platform email account. The answer is the same for unknown, disabled and rate-limited addresses, and the email is sent in the background so timing doesn't tell either. Limits: 5 links per address and 20 requests per IP address per hour, counted in `core.login_requests`.
+  - The link (`GET /ui/login/link?token=…`) shows a button that POSTs the token, so mail scanners can't use it up. It works once, within 15 minutes.
+  - Using it starts a server-side session (`core.sessions`) whose cookie is `u.<token>`. A session ends after 12 idle hours or 7 days, on logout, or when the user is disabled.
+  - Only SHA-256 hashes of link and session tokens are stored.
+- **What a user sees:** only the projects they're a member of; any other project's pages answer 404. Platform admins and the admin token see everything. Role-based actions come with the per-user dashboard.
+- **CSRF:** every POST goes through Go's `http.CrossOriginProtection` (`Sec-Fetch-Site`, or `Origin` against `Host`). Forms of signed-in pages also carry a per-session token, an HMAC of the cookie.
 - **Rendering:** pages are server-rendered with `html/template`, which escapes all payload text, and embedded in the binary. There is no JavaScript.
 - **Security headers:** a strict Content-Security-Policy (only the dashboard's own stylesheet), `X-Frame-Options: DENY` and `no-store` caching.
 - **Downloads** are streamed through Synapse, so the browser never needs to reach the object storage.
@@ -653,6 +661,9 @@ How it works:
 | `SYNAPSE_RUN_WORKERS` | `true` | Run the background loops (delivery, polling) in this process |
 | `SYNAPSE_BLOCK_PRIVATE_URLS` | `false` | SSRF guard for outgoing requests |
 | `SYNAPSE_PLATFORM_EMAIL_PROVIDER` / `SYNAPSE_PLATFORM_EMAIL_API_KEY` | — | Platform email account (§7.5); both or neither |
+| `SYNAPSE_PUBLIC_URL` | — | Where people reach Synapse; sign-in links point there. `https://` marks cookies `Secure`. |
+| `SYNAPSE_LOGIN_EMAIL_FROM` | — | Sender of sign-in emails. Turns email sign-in on; needs the public URL and the platform email account. |
+| `SYNAPSE_TRUST_PROXY_HEADERS` | `false` | Take the client's address from the last `X-Forwarded-For` entry (sign-in rate limits) |
 
 Synapse refuses to start if a required variable is missing or invalid.
 

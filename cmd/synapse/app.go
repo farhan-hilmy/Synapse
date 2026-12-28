@@ -3,6 +3,7 @@ package main
 import (
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -10,9 +11,12 @@ import (
 	"synapse/internal/connection"
 	"synapse/internal/dashboard"
 	"synapse/internal/delivery"
+	"synapse/internal/email"
 	"synapse/internal/export"
 	"synapse/internal/ingest"
+	"synapse/internal/login"
 	"synapse/internal/monitor"
+	"synapse/internal/platform/config"
 	"synapse/internal/platform/httpx"
 	"synapse/internal/platform/objstore"
 	"synapse/internal/platform/secrets"
@@ -32,25 +36,36 @@ type app struct {
 	deliveries  *delivery.Repo
 	poll        *poller.Poller
 	exports     *export.Repo
+	login       *login.Service // nil when email sign-in is off
 	modules     []server.Module
 }
 
 func newApp(pool *pgxpool.Pool, store *objstore.Store, sealer *secrets.Sealer, client *http.Client,
-	logger *slog.Logger, adminToken string, platformEmail bool) (*app, error) {
+	logger *slog.Logger, cfg config.Config) (*app, error) {
 	a := &app{
 		projects:    project.NewStore(pool),
 		connections: connection.NewStore(pool),
 		deliveries:  delivery.NewRepo(pool),
 		exports:     export.NewRepo(pool),
 	}
-	projects := project.NewHandler(a.projects, adminToken)
+	projects := project.NewHandler(a.projects, cfg.AdminToken)
+	users := user.NewStore(pool)
 	ingester := ingest.New(pool)
 	a.poll = poller.New(poller.NewRepo(pool), ingester, sealer, client, logger, poller.Options{})
 
+	// Email link sign-in sends through the platform email account.
+	if cfg.LoginEmail() {
+		a.login = login.New(login.NewStore(pool), users,
+			email.Resend{Client: client, APIKey: cfg.PlatformEmail.APIKey},
+			login.Options{PublicURL: cfg.PublicURL, From: cfg.LoginEmailFrom, Logger: logger})
+	}
 	ui, err := dashboard.New(dashboard.Services{
 		Projects: a.projects, Connections: a.connections, Monitor: monitor.NewStore(pool),
-		Exports: a.exports, Storage: store,
-	}, adminToken)
+		Exports: a.exports, Storage: store, Users: users,
+	}, dashboard.Options{
+		AdminToken: cfg.AdminToken, Login: a.login,
+		SecureCookies: strings.HasPrefix(cfg.PublicURL, "https://"), TrustProxyHeaders: cfg.TrustProxyHeaders,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -58,8 +73,8 @@ func newApp(pool *pgxpool.Pool, store *objstore.Store, sealer *secrets.Sealer, c
 	a.modules = []server.Module{
 		specModule{},
 		projects,
-		user.NewHandler(user.NewStore(pool), projects.RequireAdmin),
-		connection.NewHandler(a.connections, sealer, projects.RequireKey).WithPlatformEmail(a.projects, platformEmail),
+		user.NewHandler(users, projects.RequireAdmin),
+		connection.NewHandler(a.connections, sealer, projects.RequireKey).WithPlatformEmail(a.projects, cfg.PlatformEmail.Enabled()),
 		routing.NewHandler(routing.NewStore(pool), a.connections, projects.RequireKey),
 		ingest.NewHandler(ingester, a.connections, sealer, projects.RequireKey),
 		delivery.NewHandler(a.deliveries, projects.RequireKey),

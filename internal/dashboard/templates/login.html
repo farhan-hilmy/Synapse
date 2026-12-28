@@ -1,11 +1,26 @@
 {{define "content"}}
-<form class="panel login" method="post" action="/ui/login">
+<div class="panel login">
   <h1>Sign in</h1>
-  <p class="sub">Enter the Synapse admin token.</p>
   {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
-  <input type="hidden" name="next" value="{{.Next}}">
-  <label for="token">Admin token</label>
-  <input id="token" name="token" type="password" autocomplete="current-password" required autofocus>
-  <button class="primary" type="submit">Sign in</button>
-</form>
+  {{if .Sent}}
+  <p>If that address has an account, a sign-in link is on its way. It works once, within 15 minutes.</p>
+  {{else if .EmailLogin}}
+  <form method="post" action="/ui/login/email">
+    <label for="email">Email</label>
+    <input id="email" name="email" type="email" autocomplete="email" required autofocus value="{{.Email}}">
+    <button class="primary" type="submit">Email me a sign-in link</button>
+  </form>
+  {{else}}
+  <p class="sub">Signing in by email isn't set up on this server. Use the admin token.</p>
+  {{end}}
+  <details{{if or .AdminOpen (not .EmailLogin)}} open{{end}}>
+    <summary>Sign in with the admin token</summary>
+    <form method="post" action="/ui/login">
+      <input type="hidden" name="next" value="{{.Next}}">
+      <label for="token">Admin token</label>
+      <input id="token" name="token" type="password" autocomplete="current-password" required>
+      <button type="submit">Sign in</button>
+    </form>
+  </details>
+</div>
 {{end}}

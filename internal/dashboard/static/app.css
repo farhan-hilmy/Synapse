@@ -49,6 +49,11 @@ button { cursor: pointer; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 .login { max-width: 380px; margin: 12vh auto; padding: 24px; }
 .login input { width: 100%; margin: 8px 0 12px; }
+.login details { margin-top: 20px; border-top: 1px solid var(--border); padding-top: 12px; }
+.login summary { cursor: pointer; color: var(--muted); }
+.login details form { margin-top: 12px; }
+.account { display: flex; align-items: center; gap: 12px; }
+.who { color: var(--muted); }
 .empty { padding: 16px; color: var(--muted); }
 .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .mt { margin-top: 12px; }

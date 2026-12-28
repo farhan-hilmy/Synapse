@@ -9,7 +9,8 @@
 <body>
 <header>
   <a class="brand" href="/ui/projects">Synapse</a>
-  {{if .LoggedIn}}<form method="post" action="/ui/logout"><button type="submit">Log out</button></form>{{end}}
+  {{if .LoggedIn}}<div class="account"><span class="who">{{.Who}}</span>
+  <form method="post" action="/ui/logout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Log out</button></form></div>{{end}}
 </header>
 <main>
 {{template "content" .}}

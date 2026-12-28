@@ -16,20 +16,26 @@ import (
 	"synapse/internal/monitor"
 	"synapse/internal/platform/dbtest"
 	"synapse/internal/project"
+	"synapse/internal/user"
 )
 
 type browser struct {
-	t      *testing.T
-	srv    *httptest.Server
-	cookie *http.Cookie
+	t       *testing.T
+	srv     *httptest.Server
+	cookie  *http.Cookie
+	headers http.Header // sent with every request
 }
 
 func newDashboard(t *testing.T, storage export.Storage) *browser {
+	return newDashboardWith(t, storage, dashboard.Options{AdminToken: adminToken})
+}
+
+func newDashboardWith(t *testing.T, storage export.Storage, o dashboard.Options) *browser {
 	pool := dbtest.Pool(t)
 	ui, err := dashboard.New(dashboard.Services{
 		Projects: project.NewStore(pool), Connections: connection.NewStore(pool), Monitor: monitor.NewStore(pool),
-		Exports: export.NewRepo(pool), Storage: storage,
-	}, adminToken)
+		Exports: export.NewRepo(pool), Storage: storage, Users: user.NewStore(pool),
+	}, o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,6 +54,9 @@ func (b *browser) send(method, path string, form url.Values) (*http.Response, st
 		body = strings.NewReader(form.Encode())
 	}
 	req, _ := http.NewRequest(method, b.srv.URL+path, body)
+	for k, v := range b.headers {
+		req.Header[k] = v
+	}
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
@@ -115,11 +124,20 @@ func TestDashboardLogin(t *testing.T) {
 		t.Fatalf("projects page: %d %v", res.StatusCode, res.Header)
 	}
 
-	res, _ = b.send("POST", "/ui/logout", url.Values{})
+	if res, _ := b.send("POST", "/ui/logout", url.Values{}); res.StatusCode != http.StatusForbidden {
+		t.Fatalf("logout without the csrf token: %d", res.StatusCode)
+	}
+	_, page = b.send("GET", "/ui/projects", nil)
+	res, _ = b.send("POST", "/ui/logout", url.Values{"csrf": {csrfPattern.FindStringSubmatch(page)[1]}})
+	if res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("logout: %d", res.StatusCode)
+	}
+	cleared := false
 	for _, c := range res.Cookies() {
-		if c.Name == "synapse_session" && c.MaxAge >= 0 {
-			t.Fatalf("logout kept the cookie: %+v", c)
-		}
+		cleared = cleared || (c.Name == "synapse_session" && c.MaxAge < 0)
+	}
+	if !cleared {
+		t.Fatalf("logout kept the cookie: %v", res.Cookies())
 	}
 	b.cookie = nil
 	if res, _ := b.send("GET", "/ui/projects", nil); res.StatusCode != http.StatusSeeOther {

@@ -2,6 +2,8 @@
 // integration activity (ARCHITECTURE.md §9). Pages are server-rendered with
 // html/template and embedded in the binary; there is no JavaScript. Every
 // number comes from the same services as the API: this package has no SQL.
+// People sign in with the admin token, or as a user with an emailed link
+// (package login); users see only the projects they are members of.
 package dashboard
 
 import (
@@ -17,15 +19,18 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
 	"synapse/internal/connection"
 	"synapse/internal/export"
+	"synapse/internal/login"
 	"synapse/internal/monitor"
 	"synapse/internal/platform/httpx"
 	"synapse/internal/project"
+	"synapse/internal/user"
 )
 
 //go:embed templates/*.html
@@ -41,34 +46,55 @@ type Services struct {
 	Monitor     *monitor.Store
 	Exports     *export.Repo
 	Storage     export.Storage
+	Users       *user.Store // memberships: which projects a user sees
+}
+
+// Options configure sign-in.
+type Options struct {
+	AdminToken        string
+	Login             *login.Service // email link sign-in; nil turns it off
+	SecureCookies     bool           // set Secure on cookies (Synapse is reached over HTTPS)
+	TrustProxyHeaders bool           // take the client's address from X-Forwarded-For
 }
 
 // Handler serves /ui.
 type Handler struct {
-	svc      Services
-	sessions sessions
-	pages    map[string]*template.Template
-	now      func() time.Time
+	svc        Services
+	sessions   sessions
+	trustProxy bool
+	pages      map[string]*template.Template
+	now        func() time.Time
 }
 
-func New(svc Services, adminToken string) (*Handler, error) {
+func New(svc Services, o Options) (*Handler, error) {
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"login", "projects", "project", "event"} {
+	for _, name := range []string{"login", "link", "projects", "project", "event"} {
 		t, err := template.New("layout").Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/"+name+".html")
 		if err != nil {
 			return nil, fmt.Errorf("parse %s template: %w", name, err)
 		}
 		pages[name] = t
 	}
-	return &Handler{svc: svc, sessions: newSessions(adminToken), pages: pages, now: time.Now}, nil
+	s := newSessions(o.AdminToken)
+	s.login, s.secure = o.Login, o.SecureCookies
+	return &Handler{svc: svc, sessions: s, trustProxy: o.TrustProxyHeaders, pages: pages, now: time.Now}, nil
 }
 
 func (h *Handler) Register(mux httpx.Router) {
 	static, _ := fs.Sub(staticFS, "static")
+	// Every form POST is refused when a browser says it comes from another
+	// site (Sec-Fetch-Site, or Origin against Host): no cross-site request
+	// forgery, including of the sign-in forms. Signed-in forms also carry a
+	// per-session token (csrf).
+	cop := http.NewCrossOriginProtection()
+	post := func(fn http.HandlerFunc) http.Handler { return secure(cop.Handler(fn)) }
 	mux.Handle("GET /ui/static/", secure(http.StripPrefix("/ui/static/", http.FileServerFS(static))))
 	mux.Handle("GET /ui/login", secure(http.HandlerFunc(h.loginPage)))
-	mux.Handle("POST /ui/login", secure(http.HandlerFunc(h.login)))
-	mux.Handle("POST /ui/logout", secure(http.HandlerFunc(h.logout)))
+	mux.Handle("POST /ui/login", post(h.login))
+	mux.Handle("POST /ui/login/email", post(h.requestLink))
+	mux.Handle("GET /ui/login/link", secure(http.HandlerFunc(h.linkPage)))
+	mux.Handle("POST /ui/login/link", post(h.useLink))
+	mux.Handle("POST /ui/logout", post(h.logout))
 	mux.Handle("GET /ui/{$}", secure(h.auth(http.RedirectHandler("/ui/projects", http.StatusFound))))
 	mux.Handle("GET /ui", http.RedirectHandler("/ui/projects", http.StatusFound))
 	mux.Handle("GET /ui/projects", secure(h.auth(h.page(h.projects))))
@@ -90,15 +116,21 @@ func secure(next http.Handler) http.Handler {
 	})
 }
 
-// auth sends visitors without a valid session to the login page.
+// auth sends visitors without a valid session to the login page, and puts
+// who is signed in into the request's context.
 func (h *Handler) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !h.sessions.valid(r, h.now()) {
+		p, ok, err := h.sessions.resolve(r, h.now())
+		if err != nil {
+			h.renderError(w, r, err)
+			return
+		}
+		if !ok {
 			http.Redirect(w, r, "/ui/login?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), p)))
 	})
 }
 
@@ -117,7 +149,8 @@ func (h *Handler) page(fn func(r *http.Request) (view, error)) http.Handler {
 			h.renderError(w, r, err)
 			return
 		}
-		v.data["LoggedIn"] = true
+		p := principalFrom(r.Context())
+		v.data["LoggedIn"], v.data["CSRF"], v.data["Who"] = true, p.csrf, p.name()
 		h.render(w, r, v)
 	})
 }
@@ -149,31 +182,127 @@ func (h *Handler) renderError(w http.ResponseWriter, r *http.Request, err error)
 
 // ── login ───────────────────────────────────────────────────────────────────
 
+// loginData is the login page's data.
+func (h *Handler) loginData(next string) map[string]any {
+	return map[string]any{"Title": "Sign in", "Next": safeNext(next), "EmailLogin": h.sessions.login != nil}
+}
+
 func (h *Handler) loginPage(w http.ResponseWriter, r *http.Request) {
-	if h.sessions.valid(r, h.now()) {
+	if _, ok, _ := h.sessions.resolve(r, h.now()); ok {
 		http.Redirect(w, r, safeNext(r.URL.Query().Get("next")), http.StatusSeeOther)
 		return
 	}
-	h.render(w, r, view{name: "login", data: map[string]any{"Title": "Sign in", "Next": safeNext(r.URL.Query().Get("next"))}})
+	h.render(w, r, view{name: "login", data: h.loginData(r.URL.Query().Get("next"))})
 }
 
-func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
+func parseForm(w http.ResponseWriter, r *http.Request) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "bad form", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+// login signs in with the admin token.
+func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
+	if !parseForm(w, r) {
 		return
 	}
 	next := safeNext(r.PostForm.Get("next"))
 	if !h.sessions.tokenMatches(r.PostForm.Get("token")) {
-		h.render(w, r, view{name: "login", status: http.StatusUnauthorized,
-			data: map[string]any{"Title": "Sign in", "Next": next, "Error": "That token is not the admin token."}})
+		data := h.loginData(next)
+		data["Error"], data["AdminOpen"] = "That token is not the admin token.", true
+		h.render(w, r, view{name: "login", status: http.StatusUnauthorized, data: data})
 		return
 	}
 	h.sessions.issue(w, r, h.now())
 	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 
+// requestLink emails a sign-in link. The page says the same whether or not
+// the address has an account, and whether or not a rate limit was reached.
+func (h *Handler) requestLink(w http.ResponseWriter, r *http.Request) {
+	if h.sessions.login == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if !parseForm(w, r) {
+		return
+	}
+	data := h.loginData("")
+	err := h.sessions.login.RequestLink(r.Context(), r.PostForm.Get("email"), clientIP(r, h.trustProxy))
+	switch {
+	case errors.Is(err, login.ErrBadEmail):
+		data["Error"], data["Email"] = "Enter an email address, such as ana@example.com.", r.PostForm.Get("email")
+		h.render(w, r, view{name: "login", status: http.StatusUnprocessableEntity, data: data})
+		return
+	case err != nil:
+		h.renderError(w, r, err)
+		return
+	}
+	data["Sent"] = true
+	h.render(w, r, view{name: "login", data: data})
+}
+
+// linkPage is where the emailed link lands. It only shows a button: the
+// sign-in happens on POST, so a mail scanner that opens links can't use the
+// link up.
+func (h *Handler) linkPage(w http.ResponseWriter, r *http.Request) {
+	if h.sessions.login == nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	h.render(w, r, view{name: "link", data: map[string]any{"Title": "Sign in", "Token": r.URL.Query().Get("token")}})
+}
+
+func (h *Handler) useLink(w http.ResponseWriter, r *http.Request) {
+	if h.sessions.login == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if !parseForm(w, r) {
+		return
+	}
+	token, err := h.sessions.login.UseLink(r.Context(), r.PostForm.Get("token"))
+	if errors.Is(err, login.ErrInvalidLink) {
+		data := h.loginData("")
+		data["Error"] = "That sign-in link has expired or was already used. Ask for a new one."
+		h.render(w, r, view{name: "login", status: http.StatusBadRequest, data: data})
+		return
+	}
+	if err != nil {
+		h.renderError(w, r, err)
+		return
+	}
+	h.sessions.issueUser(w, r, token)
+	http.Redirect(w, r, "/ui/projects", http.StatusSeeOther)
+}
+
+// logout ends the session. It needs the session's CSRF token, so another
+// site can't sign people out.
 func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
+	if !parseForm(w, r) {
+		return
+	}
+	p, ok, err := h.sessions.resolve(r, h.now())
+	if err != nil {
+		h.renderError(w, r, err)
+		return
+	}
+	if ok {
+		if !p.csrfOK(r) {
+			http.Error(w, "This form has expired; reload the page and try again.", http.StatusForbidden)
+			return
+		}
+		if p.user != nil {
+			if err := h.sessions.login.Logout(r.Context(), strings.TrimPrefix(p.raw, userPrefix)); err != nil {
+				h.renderError(w, r, err)
+				return
+			}
+		}
+	}
 	h.sessions.clear(w)
 	http.Redirect(w, r, "/ui/login", http.StatusSeeOther)
 }
@@ -187,13 +316,57 @@ type projectRow struct {
 
 const maxProjectsListed = 200
 
+// visibleProjects is every project for admins, and a user's own projects otherwise.
+func (h *Handler) visibleProjects(r *http.Request) ([]project.Project, error) {
+	p := principalFrom(r.Context())
+	if p.seesEverything() {
+		ps, err := h.svc.Projects.ListProjects(r.Context(), maxProjectsListed, nil)
+		if len(ps) > maxProjectsListed {
+			ps = ps[:maxProjectsListed]
+		}
+		return ps, err
+	}
+	roles, err := h.svc.Users.UserProjects(r.Context(), p.user.UserID)
+	if err != nil {
+		return nil, err
+	}
+	ps := make([]project.Project, 0, len(roles))
+	for _, role := range roles {
+		pr, err := h.svc.Projects.GetProject(r.Context(), role.ProjectID)
+		if errors.Is(err, project.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		ps = append(ps, pr)
+	}
+	return ps, nil
+}
+
+// member reports whether the signed-in user may open the project. Projects a
+// user isn't a member of answer 404, so their existence isn't revealed.
+func (h *Handler) member(r *http.Request, projectID uuid.UUID) (bool, error) {
+	p := principalFrom(r.Context())
+	if p.seesEverything() {
+		return true, nil
+	}
+	roles, err := h.svc.Users.UserProjects(r.Context(), p.user.UserID)
+	if err != nil {
+		return false, err
+	}
+	for _, role := range roles {
+		if role.ProjectID == projectID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (h *Handler) projects(r *http.Request) (view, error) {
-	ps, err := h.svc.Projects.ListProjects(r.Context(), maxProjectsListed, nil)
+	ps, err := h.visibleProjects(r)
 	if err != nil {
 		return view{}, err
-	}
-	if len(ps) > maxProjectsListed {
-		ps = ps[:maxProjectsListed]
 	}
 	to := h.now().UTC()
 	rows := make([]projectRow, 0, len(ps))
@@ -212,6 +385,12 @@ func (h *Handler) loadProject(r *http.Request) (project.Project, error) {
 	id, err := uuid.Parse(r.PathValue("pid"))
 	if err != nil {
 		return project.Project{}, errNotFound
+	}
+	if ok, err := h.member(r, id); err != nil || !ok {
+		if err == nil {
+			err = errNotFound
+		}
+		return project.Project{}, err
 	}
 	p, err := h.svc.Projects.GetProject(r.Context(), id)
 	if errors.Is(err, project.ErrNotFound) {

@@ -64,6 +64,66 @@ func TestTokenMatches(t *testing.T) {
 	}
 }
 
+func TestCookieSecure(t *testing.T) {
+	s := newSessions(strings.Repeat("a", 32))
+	rec := httptest.NewRecorder()
+	s.issue(rec, httptest.NewRequest("POST", "/ui/login", nil), time.Now())
+	if cookieFrom(t, rec).Secure {
+		t.Fatal("Secure over plain HTTP without SecureCookies")
+	}
+	s.secure = true
+	rec = httptest.NewRecorder()
+	s.issue(rec, httptest.NewRequest("POST", "/ui/login", nil), time.Now())
+	if !cookieFrom(t, rec).Secure {
+		t.Fatal("SecureCookies didn't set Secure")
+	}
+}
+
+func TestCSRFTokenIsPerSession(t *testing.T) {
+	s := newSessions(strings.Repeat("a", 32))
+	now := time.Now()
+	resolve := func(value string) principal {
+		req := httptest.NewRequest("GET", "/ui/projects", nil)
+		req.AddCookie(&http.Cookie{Name: cookieName, Value: value})
+		p, ok, err := s.resolve(req, now)
+		if !ok || err != nil {
+			t.Fatalf("resolve: %v %v", ok, err)
+		}
+		return p
+	}
+	exp1, exp2 := now.Add(time.Hour).Unix(), now.Add(2*time.Hour).Unix()
+	p1 := resolve(strconv.FormatInt(exp1, 10) + "." + s.sign(exp1))
+	p2 := resolve(strconv.FormatInt(exp2, 10) + "." + s.sign(exp2))
+	if !p1.admin || p1.csrf == "" || p1.csrf == p2.csrf {
+		t.Fatalf("csrf tokens: %q %q", p1.csrf, p2.csrf)
+	}
+	form := func(v string) *http.Request {
+		r := httptest.NewRequest("POST", "/ui/logout", strings.NewReader("csrf="+v))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		_ = r.ParseForm()
+		return r
+	}
+	if !p1.csrfOK(form(p1.csrf)) || p1.csrfOK(form(p2.csrf)) || p1.csrfOK(form("")) {
+		t.Fatal("csrf check is wrong")
+	}
+}
+
+func TestClientIP(t *testing.T) {
+	r := httptest.NewRequest("GET", "/", nil)
+	r.RemoteAddr = "192.0.2.1:5555"
+	r.Header.Set("X-Forwarded-For", "198.51.100.7, 203.0.113.5")
+	if got := clientIP(r, false); got != "192.0.2.1" {
+		t.Errorf("untrusted proxy: %s", got)
+	}
+	if got := clientIP(r, true); got != "203.0.113.5" {
+		t.Errorf("trusted proxy: %s (the last entry is the one the proxy added)", got)
+	}
+	r.Header.Set("X-Forwarded-For", "garbage")
+	if got := clientIP(r, true); got != "192.0.2.1" {
+		t.Errorf("bad header: %s", got)
+	}
+}
+
 func TestSafeNext(t *testing.T) {
 	cases := map[string]string{
 		"/ui/projects/x?type=a":  "/ui/projects/x?type=a",
