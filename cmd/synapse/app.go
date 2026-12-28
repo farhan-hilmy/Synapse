@@ -20,6 +20,7 @@ import (
 	"synapse/internal/project"
 	"synapse/internal/routing"
 	"synapse/internal/server"
+	"synapse/internal/user"
 )
 
 // app is Synapse wired together: the HTTP modules, and the pieces the
@@ -57,6 +58,7 @@ func newApp(pool *pgxpool.Pool, store *objstore.Store, sealer *secrets.Sealer, c
 	a.modules = []server.Module{
 		specModule{},
 		projects,
+		user.NewHandler(user.NewStore(pool), projects.RequireAdmin),
 		connection.NewHandler(a.connections, sealer, projects.RequireKey).WithPlatformEmail(a.projects, platformEmail),
 		routing.NewHandler(routing.NewStore(pool), a.connections, projects.RequireKey),
 		ingest.NewHandler(ingester, a.connections, sealer, projects.RequireKey),

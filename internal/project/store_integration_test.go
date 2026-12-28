@@ -17,7 +17,7 @@ import (
 func newProject(t *testing.T, s *Store) Project {
 	t.Helper()
 	id := uuid.Must(uuid.NewV7())
-	p, err := s.CreateProject(context.Background(), Project{ID: id, Slug: "t-" + id.String()[24:], Name: "test"})
+	p, err := s.CreateProject(context.Background(), Project{ID: id, Slug: "t-" + id.String()[24:], Name: "test"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +32,7 @@ func TestStoreProjects(t *testing.T) {
 	if p.CreatedAt.IsZero() {
 		t.Fatal("created_at not returned")
 	}
-	if _, err := s.CreateProject(ctx, Project{ID: uuid.Must(uuid.NewV7()), Slug: p.Slug, Name: "dup"}); !errors.Is(err, ErrSlugTaken) {
+	if _, err := s.CreateProject(ctx, Project{ID: uuid.Must(uuid.NewV7()), Slug: p.Slug, Name: "dup"}, nil); !errors.Is(err, ErrSlugTaken) {
 		t.Fatalf("duplicate slug: err = %v", err)
 	}
 	got, err := s.GetProject(ctx, p.ID)

@@ -15,7 +15,7 @@ import (
 
 // store is what the handlers need from Store; tests substitute a fake.
 type store interface {
-	CreateProject(ctx context.Context, p Project) (Project, error)
+	CreateProject(ctx context.Context, p Project, owner *uuid.UUID) (Project, error)
 	GetProject(ctx context.Context, id uuid.UUID) (Project, error)
 	UpdateProject(ctx context.Context, p Project) (Project, error)
 	ListProjects(ctx context.Context, limit int, after *httpx.Cursor) ([]Project, error)
@@ -131,8 +131,9 @@ func notFound(err error, what string) error {
 
 func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
-		Slug string `json:"slug"`
-		Name string `json:"name"`
+		Slug        string     `json:"slug"`
+		Name        string     `json:"name"`
+		OwnerUserID *uuid.UUID `json:"owner_user_id"` // optional: the project's first owner
 	}
 	if err := httpx.DecodeJSON(w, r, &req, maxBody); err != nil {
 		return err
@@ -143,9 +144,12 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) error {
 	if msg := validateName("name", req.Name); msg != "" {
 		return httpx.ValidationFailed("name", "%s", msg)
 	}
-	p, err := h.store.CreateProject(r.Context(), Project{ID: uuid.Must(uuid.NewV7()), Slug: req.Slug, Name: strings.TrimSpace(req.Name)})
+	p, err := h.store.CreateProject(r.Context(), Project{ID: uuid.Must(uuid.NewV7()), Slug: req.Slug, Name: strings.TrimSpace(req.Name)}, req.OwnerUserID)
 	if errors.Is(err, ErrSlugTaken) {
 		return httpx.Conflict("a project with slug %q already exists", req.Slug)
+	}
+	if errors.Is(err, ErrOwnerNotFound) {
+		return httpx.ValidationFailed("owner_user_id", "owner_user_id must be an active user")
 	}
 	if err != nil {
 		return err

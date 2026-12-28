@@ -19,6 +19,7 @@ nav:
   - Operations:
       - Configuration: configuration.md
       - Running Synapse: operations.md
+      - Users and roles: users.md
   - Examples:
       - Entropy (polling): examples/entropy.md
       - GitHub (webhooks): examples/github.md
