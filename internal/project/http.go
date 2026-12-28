@@ -263,16 +263,14 @@ func (h *Handler) createAPIKey(w http.ResponseWriter, r *http.Request) error {
 	if err := httpx.DecodeJSON(w, r, &req, maxBody); err != nil {
 		return err
 	}
-	if msg := validateName("name", req.Name); msg != "" {
-		return httpx.ValidationFailed("name", "%s", msg)
+	k, token, hash, err := NewAPIKey(projectID, req.Name, nil)
+	if err != nil {
+		return httpx.ValidationFailed("name", "%s", err.Error())
 	}
 	if _, err := h.store.GetProject(r.Context(), projectID); err != nil {
 		return notFound(err, "project")
 	}
-	token, prefix, hash := newToken()
-	k, err := h.store.CreateAPIKey(r.Context(), APIKey{
-		ID: uuid.Must(uuid.NewV7()), ProjectID: projectID, Name: strings.TrimSpace(req.Name), Prefix: prefix,
-	}, hash)
+	k, err = h.store.CreateAPIKey(r.Context(), k, hash)
 	if err != nil {
 		return err
 	}

@@ -135,6 +135,14 @@ var notices = map[string]string{
 	"not-dead":         "Only a dead delivery can be retried; this one isn't.",
 	"no-destination":   "This delivery's destination was deleted, so it can't be retried.",
 	"export-requested": "Export requested. It appears below when it's built.",
+	"role-changed":     "Role changed.",
+	"member-removed":   "Member removed.",
+	"invited":          "Invitation sent. It works for 7 days.",
+	"invite-cancelled": "Invitation cancelled.",
+	"left":             "You left the project.",
+	"last-owner":       "You are this project's last owner: make someone else an owner before you leave.",
+	"joined":           "Welcome! You joined this project.",
+	"key-revoked":      "Key revoked. Requests with it are refused from now on.",
 }
 
 // retry gives a dead delivery a fresh attempt budget (editors and owners).

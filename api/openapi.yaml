@@ -913,7 +913,7 @@ components:
 
     APIKey:
       type: object
-      required: [id, project_id, name, prefix, created_at, last_used_at, revoked_at]
+      required: [id, project_id, name, prefix, created_at, last_used_at, revoked_at, created_by]
       properties:
         id: { type: string, format: uuid }
         project_id: { type: string, format: uuid }
@@ -922,6 +922,10 @@ components:
         created_at: { type: string, format: date-time }
         last_used_at: { type: [string, "null"], format: date-time }
         revoked_at: { type: [string, "null"], format: date-time }
+        created_by:
+          type: [string, "null"]
+          format: uuid
+          description: The user who created the key in the dashboard; null for keys created with the admin token.
     CreatedAPIKey:
       allOf:
         - $ref: "#/components/schemas/APIKey"

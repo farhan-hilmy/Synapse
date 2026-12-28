@@ -84,6 +84,18 @@ type APIKey struct {
 	CreatedAt  time.Time  `json:"created_at"`
 	LastUsedAt *time.Time `json:"last_used_at"`
 	RevokedAt  *time.Time `json:"revoked_at"`
+	CreatedBy  *uuid.UUID `json:"created_by"` // the user who created it in the dashboard; nil: the admin token
+}
+
+// NewAPIKey makes a key for the project: the key to store, the token to show
+// once, and the token's hash. The name must be 1–200 characters.
+func NewAPIKey(projectID uuid.UUID, name string, createdBy *uuid.UUID) (k APIKey, token string, hash []byte, err error) {
+	if msg := validateName("name", name); msg != "" {
+		return APIKey{}, "", nil, errors.New(msg)
+	}
+	token, prefix, hash := newToken()
+	return APIKey{ID: uuid.Must(uuid.NewV7()), ProjectID: projectID, Name: strings.TrimSpace(name), Prefix: prefix,
+		CreatedBy: createdBy}, token, hash, nil
 }
 
 var (

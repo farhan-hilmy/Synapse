@@ -101,12 +101,12 @@ func (s *Store) ListProjects(ctx context.Context, limit int, after *httpx.Cursor
 
 func (s *Store) CreateAPIKey(ctx context.Context, k APIKey, hash []byte) (APIKey, error) {
 	err := s.pool.QueryRow(ctx,
-		`INSERT INTO core.api_keys (id, project_id, name, prefix, token_hash) VALUES ($1, $2, $3, $4, $5) RETURNING created_at`,
-		k.ID, k.ProjectID, k.Name, k.Prefix, hash).Scan(&k.CreatedAt)
+		`INSERT INTO core.api_keys (id, project_id, name, prefix, token_hash, created_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING created_at`,
+		k.ID, k.ProjectID, k.Name, k.Prefix, hash, k.CreatedBy).Scan(&k.CreatedAt)
 	return k, err
 }
 
-const keyColumns = `id, project_id, name, prefix, created_at, last_used_at, revoked_at`
+const keyColumns = `id, project_id, name, prefix, created_at, last_used_at, revoked_at, created_by`
 
 func (s *Store) ListAPIKeys(ctx context.Context, projectID uuid.UUID) ([]APIKey, error) {
 	rows, _ := s.pool.Query(ctx,

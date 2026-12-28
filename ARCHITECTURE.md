@@ -17,7 +17,7 @@ The MVP has to prove one thing. **Entropy** (the chaos-testing tool) hands its r
 | D3 | **Fan out when the event is ingested**: matching routes create `deliveries` in the ingest transaction | An event's work is known and recorded the moment it is accepted | Route changes don't apply to events already ingested, which is acceptable. |
 | D4 | **At-least-once delivery** | Exactly-once over HTTP isn't achievable. Receivers deduplicate on the `Synapse-Event-Id` header. | — |
 | D5 | **Logical separation with Postgres schemas** `core`, `msg`, `ops`, `report` | Covers "separate logs, messages and reports" without running several databases | Retention or compliance rules may later need separate databases. |
-| D6 | **Dashboard is server-rendered** (`html/template` + `embed`, no JS build), with only role-checked actions (retry, export) | Enough to inspect activity and act on it. Configuration goes through the API. | Users need to manage configuration from the UI. |
+| D6 | **Dashboard is server-rendered** (`html/template` + `embed`, no JS build), with only role-checked actions (retry, export, members, API keys) | Enough to inspect activity and act on it. Configuration goes through the API. | Users need to manage configuration from the UI. |
 | D7 | **Standard library `net/http`** (Go 1.22+ routing patterns), `pgx/v5`, `minio-go/v7`, SQL migrations embedded in the binary | Few dependencies; the same style as Entropy | — |
 
 ## 3. Concepts
@@ -55,7 +55,7 @@ internal/
   project/      projects, API keys, auth middleware (project from key)
   user/         users and project memberships (owner, editor, viewer)
   access/       the permission table: what each role may do (one place, asked by every module)
-  login/        email link sign-in and user sessions for the dashboard
+  login/        email link sign-in, user sessions and project invitations for the dashboard
   connection/   CRUD, per-kind config validation, sealed secrets
   ingest/       POST /v1/events, POST /v1/hooks/{id}; event + deliveries in one transaction
   poller/       poll_http scheduler: list → ready filter → detail → ingest
@@ -105,7 +105,8 @@ CREATE TABLE core.api_keys (
   token_hash   bytea NOT NULL UNIQUE,         -- sha256(token); the token is shown once
   created_at   timestamptz NOT NULL DEFAULT now(),
   last_used_at timestamptz,
-  revoked_at   timestamptz
+  revoked_at   timestamptz,
+  created_by   uuid REFERENCES core.users(id) ON DELETE SET NULL  -- who made it in the dashboard; NULL: the admin token
 );
 
 CREATE TABLE core.users (                    -- people who log in to the dashboard
@@ -124,6 +125,19 @@ CREATE TABLE core.memberships (
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (project_id, user_id)
 );  -- a project keeps at least one owner: changes lock the project row and refuse to remove the last
+
+CREATE TABLE core.invitations (               -- an owner invites someone by email (§9)
+  id           uuid PRIMARY KEY,
+  project_id   uuid NOT NULL REFERENCES core.projects(id) ON DELETE CASCADE,
+  user_id      uuid NOT NULL REFERENCES core.users(id) ON DELETE CASCADE,  -- created on invite if needed
+  role         text NOT NULL CHECK (role IN ('owner','editor','viewer')),
+  invited_by   uuid REFERENCES core.users(id) ON DELETE SET NULL,          -- NULL: the admin token
+  token_hash   bytea NOT NULL UNIQUE,         -- sha256 of the emailed token
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  expires_at   timestamptz NOT NULL,          -- 7 days
+  accepted_at  timestamptz,
+  cancelled_at timestamptz
+);
 
 CREATE TABLE core.connections (
   id                uuid PRIMARY KEY,
@@ -617,13 +631,15 @@ When it succeeds, `artifact` is `{id, size_bytes, sha256, content_type}`.
 
 ## 9. Dashboard
 
-The dashboard is at `/ui`. It has three pages:
+The dashboard is at `/ui`. Its main pages:
 
 1. **Projects**: a list with 24-hour event counts, and the user's role in each.
 2. **Project overview**: the summary report, connection health cards, events with a type and status filter (50 per page), and the latest exports with download links. Editors and owners can request an export (`POST /ui/projects/{pid}/exports`).
 3. **Event detail**: the timeline from §8.4 and the payload. Editors and owners can retry a dead delivery (`POST /ui/projects/{pid}/events/{eid}/deliveries/{id}/retry`).
+4. **Members** (owners): change roles, remove members, invite by email and cancel invitations (`/ui/projects/{pid}/members`, `…/invitations`). Any member can leave (`POST /ui/projects/{pid}/leave`).
+5. **API keys** (owners): create a key (its token is shown once, on the response page), list keys with who created them, revoke after a confirmation page (`/ui/projects/{pid}/keys`).
 
-The two actions call the same functions as the API (`delivery.Repo.Retry`, `export.Repo.Request`). Every action checks, on the server, the session, the CSRF token, membership (404 otherwise) and the role through `access.Can` (403 otherwise). After success, it redirects back with a fixed notice.
+The actions call the same functions as the API (`delivery.Repo.Retry`, `export.Repo.Request`, `user.Store.SetMember`/`RemoveMember`, `project.NewAPIKey`), so the last-owner rule and key validation are the same everywhere. Members and keys pages answer 404 to editors and viewers, like a project they can't see. Every action checks, on the server, the session, the CSRF token, membership (404 otherwise) and the role through `access.Can` (403 otherwise). After success, it redirects back with a fixed notice.
 
 How it works:
 - **Sign-in with the admin token:** the session is an HttpOnly, `SameSite=Strict` cookie that lasts 12 hours, signed with a key derived from the admin token. Nothing is stored on the server, and changing the token signs everyone out.
@@ -632,6 +648,7 @@ How it works:
   - The link (`GET /ui/login/link?token=…`) shows a button that POSTs the token, so mail scanners can't use it up. It works once, within 15 minutes.
   - Using it starts a server-side session (`core.sessions`) whose cookie is `u.<token>`. A session ends after 12 idle hours or 7 days, on logout, or when the user is disabled.
   - Only SHA-256 hashes of link and session tokens are stored.
+- **Invitations (`internal/login`):** inviting an address creates its user if needed, cancels that user's earlier pending invitation to the project, and emails a link (`GET /ui/invite?token=…`) through the platform email account, at most 20 per project per hour. Like the sign-in link, it shows a button; the POST, in one transaction, marks the invitation accepted, adds the membership (holding the project row's lock, like membership changes) and starts a session. It works once, within 7 days, and not after it's cancelled or the user is disabled. This is the one place outside `internal/user` that writes `core.memberships`.
 - **What a user sees:** only the projects they're a member of; any other project's pages answer 404. Platform admins and the admin token see and may do everything. The header shows who is signed in and their role in the current project.
 - **CSRF:** every POST goes through Go's `http.CrossOriginProtection` (`Sec-Fetch-Site`, or `Origin` against `Host`). Forms of signed-in pages also carry a per-session token, an HMAC of the cookie.
 - **Rendering:** pages are server-rendered with `html/template`, which escapes all payload text, and embedded in the binary. There is no JavaScript.

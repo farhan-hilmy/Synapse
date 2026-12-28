@@ -63,6 +63,12 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 form.filters .clear { align-self: center; }
 .pager { margin-top: 10px; }
 .attempts td { font-size: 13px; }
+nav.actions { display: flex; gap: 16px; align-items: center; margin: -8px 0 16px; }
+nav.actions form { margin: 0; }
+form.inline { display: inline-flex; gap: 6px; margin: 0; }
+button.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
+a.cancel { margin-left: 12px; }
+input.token { width: 100%; margin-top: 6px; }
 @media (max-width: 640px) {
   main { padding: 16px; }
   th, td { padding: 6px 8px; }

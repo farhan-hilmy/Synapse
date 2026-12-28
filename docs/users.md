@@ -92,10 +92,35 @@ The admin token still signs in too (under "Sign in with the admin token"), and s
 | Download exports | ✓ | ✓ | ✓ | ✓ |
 | Retry a dead delivery (on the event's page) | | ✓ | ✓ | ✓ |
 | Request an export (on the project's page) | | ✓ | ✓ | ✓ |
+| Manage members and invitations, create and revoke API keys | | | ✓ | ✓ |
+| Leave the project | ✓ | ✓ | ✓ | |
 
 **admin** is the admin token or a platform admin.
 
 - The project list shows only the projects a user belongs to, with their role. A project they don't belong to answers "not found", so its existence isn't revealed.
 - The header shows who is signed in and their role in the project being viewed.
 - Buttons a role may not use aren't shown, and the server refuses the action anyway, whatever the page shows.
-- Members and API keys pages for owners come next.
+- Owners (and admins) get **Members** and **API keys** links on the project's page. For everyone else those pages and their actions answer "not found".
+
+## Managing members
+
+On a project's **Members** page an owner can:
+
+- **Change a member's role**: pick it in the list and press **Change**.
+- **Remove a member**: they lose access to the project at once.
+- **Invite someone** by email, with a role. If the address has no account yet, one is created. The email has a link that works **once**, within **7 days**. Opening it shows a **Join and sign in** button; pressing it adds the membership and signs the person in, so they don't need a separate sign-in link. Inviting the same address again replaces the earlier invitation, and people who are already members, or whose account is disabled, can't be invited.
+- **Cancel a pending invitation**: its link stops working.
+
+At most 20 invitations per project per hour. Invitations use the same email setup as [signing in](#signing-in); without it, the page says so and members are managed with the admin API above.
+
+Any member can **leave** a project from its page. The rule that every project keeps at least one owner holds everywhere: the last owner can't demote themselves, be removed, or leave until someone else is an owner.
+
+## Managing API keys
+
+On a project's **API keys** page an owner can:
+
+- **Create a key** with a name. Its token is shown **once**, on the page right after it's created: copy it then. Synapse stores only a hash.
+- **See the keys**: name, prefix, when each was created and last used, and who created it (a user's email, or "Admin" for keys made with the admin token). The API shows the creator as `created_by`.
+- **Revoke a key**, after a confirmation page. Requests with it are refused from that moment; this can't be undone.
+
+Keys still belong to the project, not to the person who created them: they keep working when that person leaves or is disabled.

@@ -2,6 +2,13 @@
 <div class="crumbs"><a href="/ui/projects">Projects</a> /</div>
 <h1>{{.Project.Name}}</h1>
 <p class="sub mono">{{.Project.Slug}}</p>
+{{if or .CanManageMembers .CanManageKeys .CanLeave}}
+<nav class="actions">
+  {{if .CanManageMembers}}<a href="/ui/projects/{{.Project.ID}}/members">Members</a>{{end}}
+  {{if .CanManageKeys}}<a href="/ui/projects/{{.Project.ID}}/keys">API keys</a>{{end}}
+  {{if .CanLeave}}<form method="post" action="/ui/projects/{{.Project.ID}}/leave"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Leave project</button></form>{{end}}
+</nav>
+{{end}}
 
 <h2>Last 24 hours</h2>
 <div class="stats">
