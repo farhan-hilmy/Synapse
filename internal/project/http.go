@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"synapse/internal/audit"
 	"synapse/internal/platform/httpx"
 )
 
@@ -27,12 +28,20 @@ type store interface {
 
 // Handler serves the admin API and authenticates project requests.
 type Handler struct {
-	store     store
-	adminHash [32]byte
+	store      store
+	adminHash  [32]byte
+	trustProxy bool // the client's address comes from X-Forwarded-For (audit log)
 }
 
 func NewHandler(s store, adminToken string) *Handler {
 	return &Handler{store: s, adminHash: sha256.Sum256([]byte(adminToken))}
+}
+
+// WithTrustProxyHeaders takes the client's address, recorded in the audit log,
+// from X-Forwarded-For (Synapse is behind a reverse proxy).
+func (h *Handler) WithTrustProxyHeaders(trust bool) *Handler {
+	h.trustProxy = trust
+	return h
 }
 
 const maxBody = 16 << 10
@@ -78,7 +87,8 @@ func bearer(r *http.Request) string {
 }
 
 // RequireAdmin allows requests bearing SYNAPSE_ADMIN_TOKEN. Hashing both sides
-// makes the comparison constant-time regardless of the token's length.
+// makes the comparison constant-time regardless of the token's length. The
+// admin is the request's actor in the audit log.
 func (h *Handler) RequireAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got := sha256.Sum256([]byte(bearer(r)))
@@ -86,12 +96,13 @@ func (h *Handler) RequireAdmin(next http.Handler) http.Handler {
 			httpx.WriteError(w, r, httpx.Unauthorized())
 			return
 		}
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, r.WithContext(audit.WithActor(r.Context(), audit.Admin(httpx.ClientIP(r, h.trustProxy)))))
 	})
 }
 
 // RequireKey allows requests bearing an active project API key and puts the
-// key's project into the request context.
+// key's project into the request context. The key, by its prefix, is the
+// request's actor in the audit log.
 func (h *Handler) RequireKey(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := bearer(r)
@@ -108,7 +119,8 @@ func (h *Handler) RequireKey(next http.Handler) http.Handler {
 			httpx.WriteError(w, r, err)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(WithID(r.Context(), key.ProjectID)))
+		ctx := audit.WithActor(r.Context(), audit.APIKey(key.Prefix, httpx.ClientIP(r, h.trustProxy)))
+		next.ServeHTTP(w, r.WithContext(WithID(ctx, key.ProjectID)))
 	})
 }
 

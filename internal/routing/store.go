@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"synapse/internal/audit"
 	"synapse/internal/platform/db"
 	"synapse/internal/platform/httpx"
 )
@@ -37,12 +39,20 @@ func (s *Store) Create(ctx context.Context, r Route) (Route, error) {
 	if err != nil {
 		return Route{}, err
 	}
-	rows, _ := s.pool.Query(ctx,
-		`INSERT INTO core.routes (id, project_id, name, source_connection_id, event_type, filter,
-		   destination_connection_id, max_attempts, enabled)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING `+columns,
-		r.ID, r.ProjectID, r.Name, r.SourceConnectionID, r.EventType, f, r.DestinationConnectionID, r.MaxAttempts, r.Enabled)
-	out, err := pgx.CollectExactlyOneRow(rows, scan)
+	var out Route
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		rows, _ := tx.Query(ctx,
+			`INSERT INTO core.routes (id, project_id, name, source_connection_id, event_type, filter,
+			   destination_connection_id, max_attempts, enabled)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING `+columns,
+			r.ID, r.ProjectID, r.Name, r.SourceConnectionID, r.EventType, f, r.DestinationConnectionID, r.MaxAttempts, r.Enabled)
+		var err error
+		if out, err = pgx.CollectExactlyOneRow(rows, scan); err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, audit.Entry{ProjectID: &out.ProjectID, Action: audit.RouteCreated, Target: target(out),
+			Details: map[string]any{"enabled": out.Enabled}})
+	})
 	if db.IsUniqueViolation(err) {
 		return Route{}, ErrNameTaken
 	}
@@ -75,12 +85,28 @@ func (s *Store) Update(ctx context.Context, r Route) (Route, error) {
 	if err != nil {
 		return Route{}, err
 	}
-	rows, _ := s.pool.Query(ctx,
-		`UPDATE core.routes SET name = $3, source_connection_id = $4, event_type = $5, filter = $6,
-		   destination_connection_id = $7, max_attempts = $8, enabled = $9, updated_at = now()
-		 WHERE project_id = $1 AND id = $2 RETURNING `+columns,
-		r.ProjectID, r.ID, r.Name, r.SourceConnectionID, r.EventType, f, r.DestinationConnectionID, r.MaxAttempts, r.Enabled)
-	out, err := pgx.CollectExactlyOneRow(rows, scan)
+	var out Route
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		rows, _ := tx.Query(ctx, `SELECT `+columns+` FROM core.routes WHERE project_id = $1 AND id = $2 FOR UPDATE`, r.ProjectID, r.ID)
+		old, err := pgx.CollectExactlyOneRow(rows, scan)
+		if err != nil {
+			return err
+		}
+		rows, _ = tx.Query(ctx,
+			`UPDATE core.routes SET name = $3, source_connection_id = $4, event_type = $5, filter = $6,
+			   destination_connection_id = $7, max_attempts = $8, enabled = $9, updated_at = now()
+			 WHERE project_id = $1 AND id = $2 RETURNING `+columns,
+			r.ProjectID, r.ID, r.Name, r.SourceConnectionID, r.EventType, f, r.DestinationConnectionID, r.MaxAttempts, r.Enabled)
+		if out, err = pgx.CollectExactlyOneRow(rows, scan); err != nil {
+			return err
+		}
+		changed := changedFields(old, out)
+		if len(changed) == 0 {
+			return nil
+		}
+		return audit.Record(ctx, tx, audit.Entry{ProjectID: &out.ProjectID, Action: audit.RouteUpdated, Target: target(out),
+			Details: map[string]any{"changed": changed, "enabled": out.Enabled}})
+	})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return Route{}, ErrNotFound
@@ -98,12 +124,38 @@ func Enabled(ctx context.Context, q db.Querier, projectID uuid.UUID) ([]Route, e
 }
 
 func (s *Store) Delete(ctx context.Context, projectID, id uuid.UUID) error {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM core.routes WHERE project_id = $1 AND id = $2`, projectID, id)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		rows, _ := tx.Query(ctx, `DELETE FROM core.routes WHERE project_id = $1 AND id = $2 RETURNING `+columns, projectID, id)
+		r, err := pgx.CollectExactlyOneRow(rows, scan)
+		if err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, audit.Entry{ProjectID: &projectID, Action: audit.RouteDeleted, Target: target(r)})
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
-	return nil
+	return err
+}
+
+func target(r Route) audit.Target {
+	return audit.Target{Type: "route", ID: r.ID.String(), Label: r.Name}
+}
+
+// changedFields names the route's fields that differ.
+func changedFields(a, b Route) []string {
+	var out []string
+	add := func(name string, differ bool) {
+		if differ {
+			out = append(out, name)
+		}
+	}
+	add("name", a.Name != b.Name)
+	add("source_connection_id", !reflect.DeepEqual(a.SourceConnectionID, b.SourceConnectionID))
+	add("event_type", !reflect.DeepEqual(a.EventType, b.EventType))
+	add("filter", !reflect.DeepEqual(a.Filter, b.Filter))
+	add("destination_connection_id", !reflect.DeepEqual(a.DestinationConnectionID, b.DestinationConnectionID))
+	add("max_attempts", a.MaxAttempts != b.MaxAttempts)
+	add("enabled", a.Enabled != b.Enabled)
+	return out
 }

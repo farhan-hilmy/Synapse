@@ -6,13 +6,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"synapse/internal/audit"
 	"synapse/internal/login"
+	"synapse/internal/platform/httpx"
 )
 
 const (
@@ -108,6 +109,14 @@ type principal struct {
 // seesEverything: the admin token and platform admins see every project.
 func (p principal) seesEverything() bool { return p.admin || (p.user != nil && p.user.PlatformAdmin) }
 
+// actor is who acts, for the audit log.
+func (p principal) actor(ip string) audit.Actor {
+	if p.user != nil {
+		return audit.User(p.user.UserID, p.user.Email, ip)
+	}
+	return audit.Admin(ip)
+}
+
 func (p principal) name() string {
 	switch {
 	case p.user != nil && p.user.Name != "":
@@ -162,23 +171,8 @@ func principalFrom(ctx context.Context) principal {
 	return p
 }
 
-// clientIP is the caller's address: the last X-Forwarded-For entry when
-// Synapse is behind a trusted reverse proxy, otherwise the connection's.
-func clientIP(r *http.Request, trustProxy bool) string {
-	if trustProxy {
-		if xff := r.Header.Values("X-Forwarded-For"); len(xff) > 0 {
-			parts := strings.Split(xff[len(xff)-1], ",")
-			if ip := strings.TrimSpace(parts[len(parts)-1]); net.ParseIP(ip) != nil {
-				return ip
-			}
-		}
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
-}
+// clientIP is the caller's address (httpx.ClientIP).
+func clientIP(r *http.Request, trustProxy bool) string { return httpx.ClientIP(r, trustProxy) }
 
 // safeNext keeps a post-login redirect inside the dashboard, so the login
 // page can't be used to send people elsewhere (open redirect).

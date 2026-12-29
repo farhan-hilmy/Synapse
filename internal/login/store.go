@@ -8,6 +8,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"synapse/internal/audit"
 )
 
 // Store is the Postgres repository for core.login_links, core.login_requests
@@ -67,24 +69,54 @@ func (s *Store) createLink(ctx context.Context, hash []byte, userID uuid.UUID, t
 func (s *Store) useLink(ctx context.Context, linkHash, sessionHash []byte, idle, max time.Duration) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var userID uuid.UUID
+		var email string
 		err := tx.QueryRow(ctx, `
 			UPDATE core.login_links l SET used_at = now()
 			FROM core.users u
 			WHERE l.token_hash = $1 AND l.used_at IS NULL AND l.expires_at > now()
 			  AND u.id = l.user_id AND u.disabled_at IS NULL
-			RETURNING l.user_id`, linkHash).Scan(&userID)
+			RETURNING l.user_id, u.email`, linkHash).Scan(&userID, &email)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrInvalidLink
 		}
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `
-			INSERT INTO core.sessions (id_hash, user_id, expires_at, max_expires_at)
-			VALUES ($1, $2, now() + make_interval(secs => $3), now() + make_interval(secs => $4))`,
-			sessionHash, userID, idle.Seconds(), max.Seconds())
-		return err
+		if err := startSession(ctx, tx, sessionHash, userID, idle, max); err != nil {
+			return err
+		}
+		return audit.Record(audit.AsUser(ctx, userID, email), tx, audit.Entry{Action: audit.LoginSucceeded,
+			Target: userTarget(userID, email), Details: map[string]any{"method": "email_link"}})
 	})
+}
+
+func startSession(ctx context.Context, tx pgx.Tx, hash []byte, userID uuid.UUID, idle, max time.Duration) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO core.sessions (id_hash, user_id, expires_at, max_expires_at)
+		VALUES ($1, $2, now() + make_interval(secs => $3), now() + make_interval(secs => $4))`,
+		hash, userID, idle.Seconds(), max.Seconds())
+	return err
+}
+
+func userTarget(id uuid.UUID, email string) audit.Target {
+	return audit.Target{Type: "user", ID: id.String(), Label: email}
+}
+
+// linkFailed records a sign-in link that didn't work, with the user it was
+// for when the link is known (used, expired, or the user is disabled).
+func (s *Store) linkFailed(ctx context.Context, linkHash []byte) error {
+	e := audit.Entry{Action: audit.LoginFailed, Details: map[string]any{"method": "email_link"}}
+	var id uuid.UUID
+	var email string
+	err := s.pool.QueryRow(ctx, `SELECT u.id, u.email FROM core.login_links l JOIN core.users u ON u.id = l.user_id
+		WHERE l.token_hash = $1`, linkHash).Scan(&id, &email)
+	switch {
+	case err == nil:
+		e.Target = userTarget(id, email)
+	case !errors.Is(err, pgx.ErrNoRows):
+		return err
+	}
+	return audit.Record(ctx, s.pool, e)
 }
 
 // touch returns the session's user and moves its expiry forward, never past
@@ -104,6 +136,17 @@ func (s *Store) touch(ctx context.Context, hash []byte, idle time.Duration) (Ses
 }
 
 func (s *Store) deleteSession(ctx context.Context, hash []byte) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM core.sessions WHERE id_hash = $1`, hash)
-	return err
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var id uuid.UUID
+		var email string
+		err := tx.QueryRow(ctx, `DELETE FROM core.sessions s USING core.users u WHERE s.id_hash = $1 AND u.id = s.user_id
+			RETURNING u.id, u.email`, hash).Scan(&id, &email)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return audit.Record(audit.AsUser(ctx, id, email), tx, audit.Entry{Action: audit.Logout, Target: userTarget(id, email)})
+	})
 }

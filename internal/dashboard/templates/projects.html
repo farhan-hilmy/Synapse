@@ -1,6 +1,6 @@
 {{define "content"}}
 <h1>Projects</h1>
-<p class="sub">Event counts are for the last 24 hours.</p>
+<p class="sub">Event counts are for the last 24 hours.{{if .AllActivity}} <a href="/ui/activity">Activity in all projects</a>{{end}}</p>
 <div class="panel">
 {{if .Projects}}
 <table>

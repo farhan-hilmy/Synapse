@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"synapse/internal/access"
+	"synapse/internal/audit"
 	"synapse/internal/platform/db"
 	"synapse/internal/platform/httpx"
 )
@@ -21,15 +22,29 @@ func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 // userColumns are in the order of User's fields.
 const userColumns = `id, email, name, platform_admin, created_at, disabled_at`
 
-func (s *Store) CreateUser(ctx context.Context, u User) (User, error) {
-	rows, _ := s.pool.Query(ctx,
-		`INSERT INTO core.users (id, email, name, platform_admin) VALUES ($1, $2, $3, $4) RETURNING `+userColumns,
-		u.ID, u.Email, u.Name, u.PlatformAdmin)
-	out, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[User])
+func (s *Store) CreateUser(ctx context.Context, u User) (out User, err error) {
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		rows, _ := tx.Query(ctx,
+			`INSERT INTO core.users (id, email, name, platform_admin) VALUES ($1, $2, $3, $4) RETURNING `+userColumns,
+			u.ID, u.Email, u.Name, u.PlatformAdmin)
+		if out, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[User]); err != nil {
+			return err
+		}
+		return recordUserCreated(ctx, tx, out)
+	})
 	if db.IsUniqueViolation(err) {
 		return User{}, ErrEmailTaken
 	}
 	return out, err
+}
+
+func userTarget(u User) audit.Target {
+	return audit.Target{Type: "user", ID: u.ID.String(), Label: u.Email}
+}
+
+func recordUserCreated(ctx context.Context, q db.Querier, u User) error {
+	return audit.Record(ctx, q, audit.Entry{Action: audit.UserCreated, Target: userTarget(u),
+		Details: map[string]any{"platform_admin": u.PlatformAdmin}})
 }
 
 func (s *Store) GetUser(ctx context.Context, id uuid.UUID) (User, error) {
@@ -43,15 +58,22 @@ func (s *Store) GetUser(ctx context.Context, id uuid.UUID) (User, error) {
 
 // EnsureUser returns the user with this (normalized) email, creating an
 // account without a name if there is none. Invitations use it.
-func (s *Store) EnsureUser(ctx context.Context, email string) (User, error) {
-	rows, _ := s.pool.Query(ctx, `
-		WITH ins AS (
-		  INSERT INTO core.users (id, email) VALUES ($1, $2) ON CONFLICT (email) DO NOTHING RETURNING `+userColumns+`)
-		SELECT `+userColumns+` FROM ins
-		UNION ALL
-		SELECT `+userColumns+` FROM core.users WHERE email = $2
-		LIMIT 1`, uuid.Must(uuid.NewV7()), email)
-	return pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[User])
+func (s *Store) EnsureUser(ctx context.Context, email string) (u User, err error) {
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		rows, _ := tx.Query(ctx, `INSERT INTO core.users (id, email) VALUES ($1, $2) ON CONFLICT (email) DO NOTHING
+			RETURNING `+userColumns, uuid.Must(uuid.NewV7()), email)
+		u, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[User])
+		if err == nil {
+			return recordUserCreated(ctx, tx, u)
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		rows, _ = tx.Query(ctx, `SELECT `+userColumns+` FROM core.users WHERE email = $1`, email)
+		u, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[User])
+		return err
+	})
+	return u, err
 }
 
 // UserByEmail finds the user with this (normalized) email.
@@ -71,15 +93,25 @@ func (s *Store) UserByEmail(ctx context.Context, email string) (User, error) {
 // writes them.)
 func (s *Store) UpdateUser(ctx context.Context, u User) (out User, err error) {
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		rows, _ := tx.Query(ctx,
-			`UPDATE core.users SET name = $2, platform_admin = $3, disabled_at = $4 WHERE id = $1 RETURNING `+userColumns,
-			u.ID, u.Name, u.PlatformAdmin, u.DisabledAt)
-		out, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[User])
+		rows, _ := tx.Query(ctx, `SELECT `+userColumns+` FROM core.users WHERE id = $1 FOR UPDATE`, u.ID)
+		old, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[User])
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
-		if err != nil || out.DisabledAt == nil {
+		if err != nil {
 			return err
+		}
+		rows, _ = tx.Query(ctx,
+			`UPDATE core.users SET name = $2, platform_admin = $3, disabled_at = $4 WHERE id = $1 RETURNING `+userColumns,
+			u.ID, u.Name, u.PlatformAdmin, u.DisabledAt)
+		if out, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[User]); err != nil {
+			return err
+		}
+		if err := recordUserChanges(ctx, tx, old, out); err != nil {
+			return err
+		}
+		if out.DisabledAt == nil {
+			return nil
 		}
 		_, err = tx.Exec(ctx, `
 			WITH s AS (DELETE FROM core.sessions WHERE user_id = $1)
@@ -87,6 +119,36 @@ func (s *Store) UpdateUser(ctx context.Context, u User) (out User, err error) {
 		return err
 	})
 	return out, err
+}
+
+// recordUserChanges writes an audit entry for each change to the user.
+func recordUserChanges(ctx context.Context, tx pgx.Tx, old, u User) error {
+	var entries []audit.Entry
+	if old.Name != u.Name {
+		entries = append(entries, audit.Entry{Action: audit.UserUpdated,
+			Details: map[string]any{"changes": map[string]any{"name": audit.Change{From: old.Name, To: u.Name}}}})
+	}
+	switch {
+	case old.Disabled() == u.Disabled():
+	case u.Disabled():
+		entries = append(entries, audit.Entry{Action: audit.UserDisabled})
+	default:
+		entries = append(entries, audit.Entry{Action: audit.UserEnabled})
+	}
+	switch {
+	case old.PlatformAdmin == u.PlatformAdmin:
+	case u.PlatformAdmin:
+		entries = append(entries, audit.Entry{Action: audit.UserPlatformAdminGranted})
+	default:
+		entries = append(entries, audit.Entry{Action: audit.UserPlatformAdminRevoked})
+	}
+	for _, e := range entries {
+		e.Target = userTarget(u)
+		if err := audit.Record(ctx, tx, e); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ListUsers returns up to limit+1 users, newest first, after the cursor;
@@ -159,8 +221,19 @@ func (s *Store) SetMember(ctx context.Context, projectID, userID uuid.UUID, role
 			`SELECT u.id, u.email, u.name, m.role, u.disabled_at IS NOT NULL, m.created_at
 			 FROM core.memberships m JOIN core.users u ON u.id = m.user_id WHERE m.project_id = $1 AND m.user_id = $2`,
 			projectID, userID)
-		m, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[Member])
-		return err
+		if m, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[Member]); err != nil {
+			return err
+		}
+		e := audit.Entry{ProjectID: &projectID, Target: memberTarget(m.UserID, m.Email)}
+		switch {
+		case created:
+			e.Action, e.Details = audit.MemberAdded, map[string]any{"role": role}
+		case current != role:
+			e.Action, e.Details = audit.MemberRoleChanged, map[string]any{"changes": map[string]any{"role": audit.Change{From: current, To: role}}}
+		default:
+			return nil // no change
+		}
+		return audit.Record(ctx, tx, e)
 	})
 	return m, created, err
 }
@@ -184,9 +257,24 @@ func (s *Store) RemoveMember(ctx context.Context, projectID, userID uuid.UUID) e
 				return err
 			}
 		}
-		_, err = tx.Exec(ctx, `DELETE FROM core.memberships WHERE project_id = $1 AND user_id = $2`, projectID, userID)
-		return err
+		var email string
+		err = tx.QueryRow(ctx, `
+			WITH d AS (DELETE FROM core.memberships WHERE project_id = $1 AND user_id = $2)
+			SELECT email FROM core.users WHERE id = $2`, projectID, userID).Scan(&email)
+		if err != nil {
+			return err
+		}
+		action := audit.MemberRemoved
+		if a := audit.ActorFrom(ctx); a.UserID != nil && *a.UserID == userID {
+			action = audit.MemberLeft
+		}
+		return audit.Record(ctx, tx, audit.Entry{ProjectID: &projectID, Action: action,
+			Target: memberTarget(userID, email), Details: map[string]any{"role": current}})
 	})
+}
+
+func memberTarget(userID uuid.UUID, email string) audit.Target {
+	return audit.Target{Type: "user", ID: userID.String(), Label: email}
 }
 
 // projectExists checks the project; with lock, it also locks the project's

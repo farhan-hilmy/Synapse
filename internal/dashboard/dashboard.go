@@ -25,6 +25,7 @@ import (
 	"github.com/google/uuid"
 
 	"synapse/internal/access"
+	"synapse/internal/audit"
 	"synapse/internal/connection"
 	"synapse/internal/delivery"
 	"synapse/internal/export"
@@ -50,6 +51,7 @@ type Services struct {
 	Storage     export.Storage
 	Users       *user.Store    // memberships: which projects a user sees, with which role
 	Deliveries  *delivery.Repo // retrying dead deliveries
+	Audit       *audit.Store   // the Activity pages, and admin-token sign-ins
 }
 
 // Options configure sign-in and actions.
@@ -73,7 +75,7 @@ type Handler struct {
 
 func New(svc Services, o Options) (*Handler, error) {
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"login", "link", "projects", "project", "event", "members", "keys", "revoke", "invite"} {
+	for _, name := range []string{"login", "link", "projects", "project", "event", "members", "keys", "revoke", "invite", "activity"} {
 		t, err := template.New("layout").Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/"+name+".html")
 		if err != nil {
 			return nil, fmt.Errorf("parse %s template: %w", name, err)
@@ -128,6 +130,22 @@ func (h *Handler) Register(mux httpx.Router) {
 	// An invitation's link: no session needed; accepting signs the person in.
 	mux.Handle("GET /ui/invite", secure(http.HandlerFunc(h.invitePage)))
 	mux.Handle("POST /ui/invite", post(h.acceptInvite))
+	// The audit log: a project's for its owners, everything for admins.
+	mux.Handle("GET /ui/projects/{pid}/activity", secure(h.auth(h.page(h.projectActivity))))
+	mux.Handle("GET /ui/activity", secure(h.auth(h.page(h.allActivity))))
+}
+
+// anonymous is r with a not-signed-in actor, for the audit log.
+func (h *Handler) anonymous(r *http.Request) *http.Request {
+	return r.WithContext(audit.WithActor(r.Context(), audit.Anonymous(clientIP(r, h.trustProxy))))
+}
+
+// record writes an audit entry that has no change of its own.
+func (h *Handler) record(r *http.Request, e audit.Entry) error {
+	if h.svc.Audit == nil {
+		return nil
+	}
+	return h.svc.Audit.Write(r.Context(), e)
 }
 
 // secure sets headers that keep the pages from being framed, sniffed, or
@@ -157,7 +175,8 @@ func (h *Handler) auth(next http.Handler) http.Handler {
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), p)))
+		ctx := audit.WithActor(withPrincipal(r.Context(), p), p.actor(clientIP(r, h.trustProxy)))
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
@@ -243,10 +262,21 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	next := safeNext(r.PostForm.Get("next"))
+	r = h.anonymous(r)
 	if !h.sessions.tokenMatches(r.PostForm.Get("token")) {
+		if err := h.record(r, audit.Entry{Action: audit.LoginFailed, Details: map[string]any{"method": "admin_token"}}); err != nil {
+			h.renderError(w, r, err)
+			return
+		}
 		data := h.loginData(next)
 		data["Error"], data["AdminOpen"] = "That token is not the admin token.", true
 		h.render(w, r, view{name: "login", status: http.StatusUnauthorized, data: data})
+		return
+	}
+	ip := audit.ActorFrom(r.Context()).IP
+	if err := h.record(r.WithContext(audit.WithActor(r.Context(), audit.Admin(ip))),
+		audit.Entry{Action: audit.LoginSucceeded, Details: map[string]any{"method": "admin_token"}}); err != nil {
+		h.renderError(w, r, err)
 		return
 	}
 	h.sessions.issue(w, r, h.now())
@@ -298,6 +328,7 @@ func (h *Handler) useLink(w http.ResponseWriter, r *http.Request) {
 	if !parseForm(w, r) {
 		return
 	}
+	r = h.anonymous(r)
 	token, err := h.sessions.login.UseLink(r.Context(), r.PostForm.Get("token"))
 	if errors.Is(err, login.ErrInvalidLink) {
 		data := h.loginData("")
@@ -329,8 +360,15 @@ func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "This form has expired; reload the page and try again.", http.StatusForbidden)
 			return
 		}
+		r = h.anonymous(r)
 		if p.user != nil {
 			if err := h.sessions.login.Logout(r.Context(), strings.TrimPrefix(p.raw, userPrefix)); err != nil {
+				h.renderError(w, r, err)
+				return
+			}
+		} else {
+			r = r.WithContext(audit.WithActor(r.Context(), audit.Admin(audit.ActorFrom(r.Context()).IP)))
+			if err := h.record(r, audit.Entry{Action: audit.Logout}); err != nil {
 				h.renderError(w, r, err)
 				return
 			}
@@ -363,8 +401,9 @@ func (h *Handler) projects(r *http.Request) (view, error) {
 		rows = append(rows, projectRow{Project: p.Project, Role: string(p.Role), Total: s.Events.Total,
 			Delivered: s.Events.ByStatus["delivered"], Failed: s.Events.ByStatus["failed"], NoRoute: s.Events.ByStatus["no_route"]})
 	}
+	sees := principalFrom(r.Context()).seesEverything()
 	return view{name: "projects", data: map[string]any{"Title": "Projects", "Projects": rows,
-		"ShowRoles": !principalFrom(r.Context()).seesEverything()}}, nil
+		"ShowRoles": !sees, "AllActivity": sees && h.svc.Audit != nil}}, nil
 }
 
 type connectionCard struct {
@@ -422,7 +461,8 @@ func (h *Handler) project(r *http.Request) (view, error) {
 		"Statuses": statuses, "Exports": exports,
 		"RoleLabel": acc.label(), "CanExport": acc.can(access.RequestExport), "ExportForm": exportForm{Format: "csv"},
 		"CanManageMembers": acc.can(access.ManageMembers), "CanManageKeys": acc.can(access.ManageAPIKeys),
-		"CanLeave": principalFrom(ctx).user != nil && acc.role != "",
+		"CanLeave":    principalFrom(ctx).user != nil && acc.role != "",
+		"CanActivity": acc.can(access.ViewAuditLog) && h.svc.Audit != nil,
 	}}, nil
 }
 

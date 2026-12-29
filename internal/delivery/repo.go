@@ -9,6 +9,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"synapse/internal/audit"
 )
 
 // Repo holds the delivery state transitions (ARCHITECTURE.md §5, "State machines").
@@ -189,6 +191,11 @@ func (r *Repo) Retry(ctx context.Context, projectID, id uuid.UUID) error {
 		if tag.RowsAffected() == 0 {
 			return ErrNotDead
 		}
-		return recomputeEvent(ctx, tx, eventID)
+		if err := recomputeEvent(ctx, tx, eventID); err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, audit.Entry{ProjectID: &projectID, Action: audit.DeliveryRetried,
+			Target:  audit.Target{Type: "delivery", ID: id.String()},
+			Details: map[string]any{"event_id": eventID.String(), "destination_connection_id": dest.String()}})
 	})
 }

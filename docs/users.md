@@ -10,7 +10,7 @@ Users sign in to the dashboard with a link sent by email ([below](#signing-in)).
 |---|---|
 | **viewer** | View the project: events, timelines, deliveries, connections (never their secrets), health, reports and exports |
 | **editor** | Everything a viewer may, plus retry failed deliveries and request exports |
-| **owner** | Everything an editor may, plus manage members and API keys, and read the audit log |
+| **owner** | Everything an editor may, plus manage members and API keys, and read the [audit log](audit.md) |
 
 Project settings (name, retention, email settings) stay with admins. A **platform admin** is a user who sees every project in the dashboard, like the admin token.
 
@@ -94,6 +94,7 @@ The admin token still signs in too (under "Sign in with the admin token"), and s
 | Request an export (on the project's page) | | ✓ | ✓ | ✓ |
 | Manage members and invitations, create and revoke API keys | | | ✓ | ✓ |
 | Leave the project | ✓ | ✓ | ✓ | |
+| Read the project's [audit log](audit.md) (Activity) | | | ✓ | ✓ |
 
 **admin** is the admin token or a platform admin.
 
