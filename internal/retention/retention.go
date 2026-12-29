@@ -1,6 +1,7 @@
 // Package retention deletes data older than each project's retention period:
 // finished events (with their deliveries and attempts), poll runs, and
-// finished exports with their files in object storage (ARCHITECTURE.md §6).
+// finished exports with their files in object storage (ARCHITECTURE.md §6);
+// and audit log entries older than 365 days, whatever the project's retention.
 package retention
 
 import (
@@ -46,6 +47,7 @@ type Result struct {
 	Events      int // with their deliveries and delivery attempts
 	PollRuns    int
 	Exports     int // with their artifact rows
+	AuditLog    int // audit entries older than 365 days
 	Files       int // export files removed from object storage
 	FilesFailed int // files that couldn't be removed; their exports are kept for the next run
 }
@@ -72,7 +74,7 @@ func (j *Job) Run(ctx context.Context) {
 			j.log.Error("retention run failed", "error", err)
 		} else if ran {
 			j.log.Info("retention run", "events", res.Events, "poll_runs", res.PollRuns,
-				"exports", res.Exports, "files", res.Files, "files_failed", res.FilesFailed)
+				"exports", res.Exports, "files", res.Files, "files_failed", res.FilesFailed, "audit_log", res.AuditLog)
 		}
 		select {
 		case <-ctx.Done():
@@ -114,6 +116,12 @@ func (j *Job) RunOnce(ctx context.Context) (Result, bool, error) {
 	}
 	if err := j.deleteExports(ctx, &res); err != nil {
 		return res, true, fmt.Errorf("delete exports: %w", err)
+	}
+	// The table refuses to delete younger entries (migration 0015).
+	if res.AuditLog, err = j.deleteBatches(ctx, `
+		DELETE FROM core.audit_log WHERE id IN (
+			SELECT id FROM core.audit_log WHERE at < now() - interval '365 days' LIMIT $1)`); err != nil {
+		return res, true, fmt.Errorf("delete audit log: %w", err)
 	}
 	return res, true, nil
 }

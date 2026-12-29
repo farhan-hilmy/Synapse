@@ -1,0 +1,53 @@
+{{define "content"}}
+{{if .AllProjects}}
+<div class="crumbs"><a href="/ui/projects">Projects</a> /</div>
+<h1>Activity</h1>
+<p class="sub">Everything recorded in Synapse, newest first. Entries are kept for 365 days.</p>
+{{else}}
+<div class="crumbs"><a href="/ui/projects">Projects</a> / <a href="/ui/projects/{{.Project.ID}}">{{.Project.Name}}</a> /</div>
+<h1>Activity</h1>
+<p class="sub">Who did what in this project, newest first. Entries are kept for 365 days.</p>
+{{end}}
+
+<form class="filters" method="get" action="{{.Base}}">
+  {{if .AllProjects}}
+  <label class="vh" for="a-project">Project</label>
+  <select id="a-project" name="project">
+    <option value="">Any project</option>
+    {{range .Projects}}<option value="{{.ID}}"{{if eq (print .ID) $.Form.Project}} selected{{end}}>{{.Name}}</option>{{end}}
+  </select>
+  {{end}}
+  <label class="vh" for="a-actor">Person</label>
+  <input id="a-actor" name="actor" placeholder="Email, key prefix or admin" value="{{.Form.Actor}}">
+  <label class="vh" for="a-action">Action</label>
+  <select id="a-action" name="action">
+    <option value="">Any action</option>
+    {{range .Actions}}<option value="{{.}}"{{if eq . $.Form.Action}} selected{{end}}>{{.}}</option>{{end}}
+  </select>
+  <button type="submit">Filter</button>
+  {{if or .Form.Actor .Form.Action .Form.Project}}<a class="clear" href="{{.Base}}">Clear</a>{{end}}
+</form>
+{{with .FilterError}}<p class="error">{{.}}</p>{{end}}
+
+<div class="panel">
+{{if .Entries}}
+<table>
+  <thead><tr><th>When</th><th>Who</th>{{if .AllProjects}}<th>Project</th>{{end}}<th>Action</th><th>Target</th><th class="hide-sm">Details</th><th class="hide-sm">IP address</th></tr></thead>
+  <tbody>
+  {{range .Entries}}
+  <tr>
+    <td>{{when .At}}</td>
+    <td>{{.Who}}</td>
+    {{if $.AllProjects}}<td>{{with .Project}}{{.}}{{else}}–{{end}}</td>{{end}}
+    <td class="mono">{{.Action}}</td>
+    <td>{{with .Target.Label}}{{.}}{{else}}{{if .Target.ID}}<span class="mono">{{truncate .Target.ID 13}}</span>{{else}}–{{end}}{{end}}</td>
+    <td class="mono hide-sm">{{if ne (printf "%s" .Details) "{}"}}{{truncate (printf "%s" .Details) 160}}{{end}}</td>
+    <td class="mono hide-sm">{{.IP}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}<p class="empty">Nothing recorded matches.</p>{{end}}
+</div>
+{{if .NextURL}}<div class="pager"><a href="{{.NextURL}}">Older entries →</a></div>{{end}}
+{{end}}

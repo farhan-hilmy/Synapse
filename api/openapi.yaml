@@ -245,6 +245,28 @@ paths:
         "400": { $ref: "#/components/responses/InvalidRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
 
+  /v1/admin/audit:
+    get:
+      tags: [Admin]
+      operationId: listAudit
+      summary: Read the audit log, newest first
+      description: >-
+        Who did what in Synapse: sign-ins, members, invitations, API keys, project settings, users, connections,
+        routes, retries and exports. Entries are kept for 365 days and never hold secrets, tokens or email contents.
+      security: [{ adminToken: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/limit" }
+        - { $ref: "#/components/parameters/cursor" }
+        - { name: project_id, in: query, description: "Only this project's entries.", schema: { type: string, format: uuid } }
+        - { name: actor, in: query, description: "Only entries by this user (email) or API key (prefix); `admin` for the admin token.", schema: { type: string } }
+        - { name: action, in: query, description: "Only this action.", schema: { $ref: "#/components/schemas/AuditAction" } }
+      responses:
+        "200":
+          description: A page of entries.
+          content: { application/json: { schema: { $ref: "#/components/schemas/AuditPage" } } }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
   /v1/admin/users/{id}:
     parameters: [{ $ref: "#/components/parameters/id" }]
     get:
@@ -958,6 +980,46 @@ components:
           required: [projects]
           properties:
             projects: { type: array, items: { $ref: "#/components/schemas/ProjectRole" } }
+    AuditAction:
+      type: string
+      enum: [login.succeeded, login.failed, logout, invitation.sent, invitation.cancelled, invitation.accepted,
+        member.added, member.role_changed, member.removed, member.left, api_key.created, api_key.revoked,
+        project.created, project.updated, user.created, user.updated, user.disabled, user.enabled,
+        user.platform_admin_granted, user.platform_admin_revoked, connection.created, connection.updated,
+        connection.deleted, route.created, route.updated, route.deleted, delivery.retried, export.requested]
+    AuditEntry:
+      type: object
+      required: [id, at, actor, ip, project_id, action, target, details]
+      properties:
+        id: { type: string, format: uuid }
+        at: { type: string, format: date-time }
+        actor:
+          type: object
+          required: [kind, user_id, label]
+          properties:
+            kind: { type: string, enum: [user, admin, api_key, anonymous, system] }
+            user_id: { type: [string, "null"], format: uuid }
+            label: { type: string, description: "A user's email or an API key's prefix; empty otherwise." }
+        ip: { type: string, description: "The client's address; empty for Synapse itself." }
+        project_id: { type: [string, "null"], format: uuid, description: "Null for actions outside a project (users, sign-ins)." }
+        action: { $ref: "#/components/schemas/AuditAction" }
+        target:
+          type: object
+          required: [type, id, label]
+          properties:
+            type: { type: string, examples: [user, api_key, connection, route, delivery, export, project] }
+            id: { type: string }
+            label: { type: string, description: "A readable name, such as an email or a key's name." }
+        details:
+          type: object
+          additionalProperties: true
+          description: "What changed, e.g. `{\"changes\": {\"role\": {\"from\": \"editor\", \"to\": \"viewer\"}}}`."
+    AuditPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/AuditEntry" } }
+        next_cursor: { $ref: "#/components/schemas/NextCursor" }
     UserPage:
       type: object
       required: [items, next_cursor]

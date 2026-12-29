@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"synapse/internal/audit"
 	"synapse/internal/connection"
 	"synapse/internal/dashboard"
 	"synapse/internal/delivery"
@@ -35,7 +36,7 @@ func newDashboardWith(t *testing.T, storage export.Storage, o dashboard.Options)
 	pool := dbtest.Pool(t)
 	ui, err := dashboard.New(dashboard.Services{
 		Projects: project.NewStore(pool), Connections: connection.NewStore(pool), Monitor: monitor.NewStore(pool),
-		Exports: export.NewRepo(pool), Storage: storage, Users: user.NewStore(pool), Deliveries: delivery.NewRepo(pool),
+		Exports: export.NewRepo(pool), Storage: storage, Users: user.NewStore(pool), Deliveries: delivery.NewRepo(pool), Audit: audit.NewStore(pool),
 	}, o)
 	if err != nil {
 		t.Fatal(err)

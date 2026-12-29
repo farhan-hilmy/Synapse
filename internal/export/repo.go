@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"synapse/internal/audit"
 	"synapse/internal/platform/httpx"
 )
 
@@ -85,10 +86,17 @@ func (r *Repo) Request(ctx context.Context, projectID uuid.UUID, format Format, 
 func (r *Repo) create(ctx context.Context, e Export) (Export, error) {
 	q, _ := json.Marshal(e.Query)
 	f, _ := json.Marshal(e.Fields)
-	err := r.pool.QueryRow(ctx, `
-		INSERT INTO report.exports (id, project_id, format, query, fields, status)
-		VALUES ($1, $2, $3, $4, $5, 'queued') RETURNING status, requested_at`,
-		e.ID, e.ProjectID, e.Format, q, f).Scan(&e.Status, &e.RequestedAt)
+	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO report.exports (id, project_id, format, query, fields, status)
+			VALUES ($1, $2, $3, $4, $5, 'queued') RETURNING status, requested_at`,
+			e.ID, e.ProjectID, e.Format, q, f).Scan(&e.Status, &e.RequestedAt); err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, audit.Entry{ProjectID: &e.ProjectID, Action: audit.ExportRequested,
+			Target:  audit.Target{Type: "export", ID: e.ID.String()},
+			Details: map[string]any{"format": e.Format, "query": e.Query, "fields": e.Fields}})
+	})
 	return e, err
 }
 

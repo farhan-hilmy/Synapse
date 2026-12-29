@@ -163,13 +163,25 @@ func (s *Service) Wait() { s.sends.Wait() }
 func (s *Service) UseLink(ctx context.Context, linkToken string) (string, error) {
 	linkHash, ok := hashToken(linkToken)
 	if !ok {
-		return "", ErrInvalidLink
+		return "", s.failed(ctx, nil)
 	}
 	token, hash := newToken()
-	if err := s.store.useLink(ctx, linkHash, hash, s.opts.IdleTTL, s.opts.MaxTTL); err != nil {
+	err := s.store.useLink(ctx, linkHash, hash, s.opts.IdleTTL, s.opts.MaxTTL)
+	if errors.Is(err, ErrInvalidLink) {
+		return "", s.failed(ctx, linkHash)
+	}
+	if err != nil {
 		return "", err
 	}
 	return token, nil
+}
+
+// failed records a failed sign-in-link use and returns ErrInvalidLink.
+func (s *Service) failed(ctx context.Context, linkHash []byte) error {
+	if err := s.store.linkFailed(ctx, linkHash); err != nil {
+		return err
+	}
+	return ErrInvalidLink
 }
 
 // Session returns the session's user and keeps the session alive.

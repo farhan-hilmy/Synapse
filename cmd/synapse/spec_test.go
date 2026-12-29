@@ -12,6 +12,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"synapse"
+	"synapse/internal/audit"
 	"synapse/internal/platform/config"
 	"synapse/internal/platform/outbound"
 	"synapse/internal/platform/secrets"
@@ -105,5 +106,23 @@ func TestSpecIsServed(t *testing.T) {
 	if rec.Code != 200 || !strings.HasPrefix(rec.Header().Get("Content-Type"), "application/yaml") ||
 		!strings.HasPrefix(rec.Body.String(), "openapi: 3.1.0") {
 		t.Fatalf("GET /v1/openapi.yaml: %d %s %.40q", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+	}
+}
+
+// The spec's AuditAction enum is exactly the actions package audit records.
+func TestSpecAuditActions(t *testing.T) {
+	var doc struct {
+		Components struct {
+			Schemas map[string]struct {
+				Enum []string `yaml:"enum"`
+			} `yaml:"schemas"`
+		} `yaml:"components"`
+	}
+	if err := yaml.Unmarshal(synapse.OpenAPI, &doc); err != nil {
+		t.Fatal(err)
+	}
+	got := doc.Components.Schemas["AuditAction"].Enum
+	if strings.Join(got, ",") != strings.Join(audit.Actions, ",") {
+		t.Fatalf("AuditAction enum:\n%v\nwant (audit.Actions):\n%v", got, audit.Actions)
 	}
 }

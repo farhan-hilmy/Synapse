@@ -55,6 +55,7 @@ internal/
   project/      projects, API keys, auth middleware (project from key)
   user/         users and project memberships (owner, editor, viewer)
   access/       the permission table: what each role may do (one place, asked by every module)
+  audit/        the audit log: who acts (in the request context), Record, reading and GET /v1/admin/audit
   login/        email link sign-in, user sessions and project invitations for the dashboard
   connection/   CRUD, per-kind config validation, sealed secrets
   ingest/       POST /v1/events, POST /v1/hooks/{id}; event + deliveries in one transaction
@@ -138,6 +139,21 @@ CREATE TABLE core.invitations (               -- an owner invites someone by ema
   accepted_at  timestamptz,
   cancelled_at timestamptz
 );
+
+CREATE TABLE core.audit_log (                 -- who did what (§10); append-only, kept 365 days
+  id            uuid PRIMARY KEY,
+  at            timestamptz NOT NULL DEFAULT now(),
+  actor_kind    text NOT NULL,                -- user, admin, api_key, anonymous, system
+  actor_user_id uuid,                         -- no foreign keys: entries outlive what they mention
+  actor_label   text NOT NULL DEFAULT '',     -- a user's email, a key's prefix
+  ip            text NOT NULL DEFAULT '',
+  project_id    uuid,
+  action        text NOT NULL,                -- e.g. member.role_changed
+  target_type   text NOT NULL DEFAULT '',
+  target_id     text NOT NULL DEFAULT '',
+  target_label  text NOT NULL DEFAULT '',
+  details       jsonb NOT NULL DEFAULT '{}'   -- what changed; never secrets, tokens or email contents
+);  -- a trigger refuses UPDATE, TRUNCATE, and DELETE of entries younger than 365 days
 
 CREATE TABLE core.connections (
   id                uuid PRIMARY KEY,
@@ -312,6 +328,7 @@ A worker only records an attempt while it still holds the lease (`status = 'in_p
 - **Events:** finished events (`delivered`, `failed` or `no_route`) received before the cutoff are deleted, with their deliveries and attempts. A `pending` event is never deleted, however old it is, because it still has work to do.
 - **Poll runs:** those started before the cutoff are deleted.
 - **Exports:** finished exports (`succeeded` or `failed`) requested before the cutoff are deleted. The file in object storage goes first. If the file can't be deleted, the export row is kept, so the file isn't orphaned, and the next run tries again.
+- **Audit log:** entries older than 365 days, whatever the project's retention. The table refuses to delete younger ones.
 - **Logging:** each run logs what it deleted.
 
 **Ingest transaction**
@@ -490,6 +507,7 @@ This section is the overview.
 | GET | `/v1/admin/projects/{id}/members` | → `{items: [{user_id, email, name, role, disabled, created_at}]}`, owners first |
 | PUT | `/v1/admin/projects/{id}/members/{user_id}` | `{role}` → `201` member when added, `200` when changed. `409` when it would demote the last owner. |
 | DELETE | `/v1/admin/projects/{id}/members/{user_id}` | → `204`. `409` for the last owner, `404` if not a member. |
+| GET | `/v1/admin/audit` | `?project_id=&actor=&action=` → paginated audit entries, newest first (§10) |
 
 Roles (`internal/access`): **viewer** views the project; **editor** also retries deliveries and requests exports; **owner** also manages members and API keys and reads the audit log. Project settings (name, retention, email) stay admin-only. Users sign in to the dashboard with an emailed link (§9); `platform_admin` users see every project there.
 
@@ -662,6 +680,7 @@ How it works:
 - **Connection secrets**: AES-256-GCM, with the key from `SYNAPSE_MASTER_KEY` (32 bytes, base64). Secrets never appear in API responses, logs or exports.
 - **Webhooks**: HMAC signatures are compared in constant time.
 - **Project isolation**: every repository function takes `projectID` from the auth context. No query runs without it.
+- **Audit log (`internal/audit`)**: who acts travels in the request context, set where the request is authenticated (the admin token and project keys in `internal/project`, sessions in `internal/dashboard`; sign-in pages record an anonymous actor with the client's address). Every recorded write calls `audit.Record` inside its own transaction, so a change can't commit without its entry. Recorded: sign-ins (and failed ones), sign-outs, invitations, membership and role changes, API keys, project settings (with old and new values), users, connections and routes (changed field names only), retries and exports. Entries hold no secrets, tokens or email contents; a test checks this. Owners read their project's log on the dashboard's Activity page; admins read all of it there and at `GET /v1/admin/audit`.
 - **Users and roles**: managed only with the admin token. A project key can't reach `/v1/admin/*`. What a role may do is decided in one table (`internal/access`), so the dashboard and the API can't disagree.
 - **Known MVP risk (SSRF)**: `poll_http` and `http_out` URLs may point to private addresses, because Entropy listens on `127.0.0.1`. `SYNAPSE_BLOCK_PRIVATE_URLS=true` turns that off where it matters.
 

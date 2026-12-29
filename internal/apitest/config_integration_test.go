@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"synapse/internal/audit"
 	"synapse/internal/connection"
 	"synapse/internal/delivery"
 	"synapse/internal/export"
@@ -60,6 +61,7 @@ func newAPIWith(t *testing.T, o apiOptions) *api {
 	h := server.New(quiet, nil,
 		projects,
 		user.NewHandler(user.NewStore(pool), projects.RequireAdmin),
+		audit.NewHandler(audit.NewStore(pool), projects.RequireAdmin),
 		connection.NewHandler(conns, sealer, projects.RequireKey).WithPlatformEmail(project.NewStore(pool), o.platformEmail),
 		routing.NewHandler(routing.NewStore(pool), conns, projects.RequireKey),
 		ingest.NewHandler(ing, conns, sealer, projects.RequireKey),

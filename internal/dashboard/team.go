@@ -307,6 +307,7 @@ func (h *Handler) acceptInvite(w http.ResponseWriter, r *http.Request) {
 	if !parseForm(w, r) {
 		return
 	}
+	r = h.anonymous(r)
 	token, projectID, err := h.sessions.login.AcceptInvite(r.Context(), r.PostForm.Get("token"))
 	if errors.Is(err, login.ErrInvalidInvite) {
 		h.inviteError(w, r)

@@ -71,7 +71,7 @@ func (s *Service) Invite(ctx context.Context, req InviteRequest) (Invitation, er
 	}
 	token, hash := newToken()
 	inv := Invitation{ID: uuid.Must(uuid.NewV7()), Email: u.Email, Role: req.Role}
-	inv.CreatedAt, inv.ExpiresAt, err = s.store.createInvite(ctx, inv.ID, req.ProjectID, u.ID, req.Role, req.InvitedBy, hash, inviteTTL, invitesPerProjectHour)
+	inv.CreatedAt, inv.ExpiresAt, err = s.store.createInvite(ctx, inv.ID, req.ProjectID, u.ID, u.Email, req.Role, req.InvitedBy, hash, inviteTTL, invitesPerProjectHour)
 	if err != nil {
 		return Invitation{}, err
 	}
